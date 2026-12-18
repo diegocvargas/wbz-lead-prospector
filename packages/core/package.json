@@ -11,7 +11,7 @@
   "dependencies": {
     "htmlparser2": "^12.0.0",
     "ipaddr.js": "^2.5.0",
-    "libphonenumber-js": "^1.13.15",
+    "libphonenumber-js": "^1.13.18",
     "zod": "^4.6.7"
   }
 }
