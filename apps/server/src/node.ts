@@ -6,14 +6,14 @@ import { createApp } from "./app.tsx";
 import { smtpSender } from "./lib/email.ts";
 import { loadSettings } from "./lib/env.ts";
 import { logError } from "./lib/log.ts";
+import { imapReader } from "./lib/mailbox.ts";
 import { loadPrompts } from "./lib/prompts-node.ts";
 import { nodeResolver } from "./lib/safe-fetch.ts";
-import { callsTick } from "./services/calls.ts";
-import { crmTick } from "./services/crm.ts";
 import { JOB_HANDLERS } from "./services/handlers.ts";
-import { enqueue, sweepJobs } from "./services/jobs.ts";
+import { enqueue } from "./services/jobs.ts";
 import { MemoryQueue } from "./services/memory-queue.ts";
 import { placesLimiter, type Runtime } from "./services/runtime.ts";
+import { minuteTick } from "./services/tick.ts";
 
 const envFile = fileURLToPath(new URL("../../../.env", import.meta.url));
 if (existsSync(envFile)) process.loadEnvFile(envFile);
@@ -26,6 +26,9 @@ const io = {
   resolve: nodeResolver,
   prompts: loadPrompts(),
   email: settings.env.SMTP_URL ? smtpSender(settings.env.SMTP_URL, settings.config.email.timeoutMs) : null,
+  mailbox: settings.env.IMAP_URL
+    ? imapReader(settings.env.IMAP_URL, settings.config.mailbox.folder, settings.config.mailbox.timeoutMs)
+    : null,
 };
 const rt: Runtime = {
   db,
@@ -46,9 +49,7 @@ const server = serve({ fetch: app.fetch, port, hostname: process.env.HOST ?? "12
 // Same schedule as the Workers cron triggers: sweep every minute, retention once a day.
 const tick = async () => {
   try {
-    await sweepJobs(rt);
-    await crmTick(rt);
-    await callsTick(rt);
+    await minuteTick(rt);
     const day = new Date().toISOString().slice(0, 10);
     await enqueue(db, queue, {
       kind: "prune_expired",

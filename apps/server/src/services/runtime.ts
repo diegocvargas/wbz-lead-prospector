@@ -1,6 +1,7 @@
 import type { Db } from "@wbz/db";
 import type { EmailSender } from "../lib/email.ts";
 import type { Settings } from "../lib/env.ts";
+import type { MailboxReader } from "../lib/mailbox.ts";
 import type { Prompts } from "../lib/prompts.ts";
 import { TokenBucket } from "../lib/rate-limit.ts";
 import type { FetchLike, Resolver } from "../lib/safe-fetch.ts";
@@ -25,6 +26,8 @@ export interface Runtime {
   prompts: Prompts;
   /** Null when SMTP is not configured: messages then wait in the outbox. */
   email: EmailSender | null;
+  /** Null when IMAP is not configured: replies and bounces are then marked by hand. */
+  mailbox?: MailboxReader | null;
 }
 
 const limiters = new Map<number, TokenBucket>();

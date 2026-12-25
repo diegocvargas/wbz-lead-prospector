@@ -7,7 +7,7 @@ import { Badge, Blockers, EmptyState, FilterBar, KeysetPager, Meter, PageHeader 
 type Message = typeof messages.$inferSelect;
 
 export function OutboxPage(p: {
-  rows: { message: Message; companyName: string; variant: string }[];
+  rows: { message: Message; companyName: string; variant: string; step: number }[];
   byHand: { message: Message; companyName: string }[];
   sentToday: number;
   email: { dailyCap: number; startHour: number; endHour: number; weekdaysOnly: boolean };
@@ -95,14 +95,18 @@ export function OutboxPage(p: {
             </tr>
           </thead>
           <tbody>
-            {p.rows.map(({ message: m, companyName, variant }) => (
+            {p.rows.map(({ message: m, companyName, variant, step }) => (
               <tr>
                 <td>
                   <a href={`/leads/${m.companyId}`}>{companyName}</a>
                   <div class="small muted">{m.recipient}</div>
                 </td>
                 <td class="small">
-                  {CHANNEL_LABEL[m.channel]} <span class="muted">({variant})</span>
+                  {CHANNEL_LABEL[m.channel]}{" "}
+                  <span class="muted">
+                    ({step ? `follow-up ${step}, ` : ""}
+                    {variant})
+                  </span>
                 </td>
                 <td>
                   <details>

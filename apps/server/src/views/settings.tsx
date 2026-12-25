@@ -21,7 +21,7 @@ export function SettingsPage(p: {
   authMode: string;
   outbound: boolean;
   publicBaseUrl: string | null;
-  blockers: Record<"drafting" | "sending" | "bot" | "booking" | "notifications", string[]>;
+  blockers: Record<"drafting" | "sending" | "bot" | "booking" | "notifications" | "mailbox" | "instagram", string[]>;
   flash?: FlashMessage;
 }) {
   const state = (items: string[]) => (items.length ? `off: ${items.join("; ")}` : "on");
@@ -52,6 +52,10 @@ export function SettingsPage(p: {
             <dd>{state(p.blockers.drafting)}</dd>
             <dt>Email sending</dt>
             <dd>{state(p.blockers.sending)}</dd>
+            <dt>Reading replies</dt>
+            <dd>{state(p.blockers.mailbox)}</dd>
+            <dt>Instagram</dt>
+            <dd>{state(p.blockers.instagram)}</dd>
             <dt>WhatsApp bot</dt>
             <dd>{state(p.blockers.bot)}</dd>
             <dt>Booking</dt>
@@ -65,6 +69,10 @@ export function SettingsPage(p: {
             <dd>{notifications.channel}</dd>
             <dt>State</dt>
             <dd>{state(p.blockers.notifications)}</dd>
+            <dt>Daily digest</dt>
+            <dd>
+              {notifications.events.includes("daily_digest") ? `at ${notifications.digestHour}:00 (São Paulo)` : "off"}
+            </dd>
             <dt>You hear about</dt>
             <dd>{notifications.events.map((e) => EVENT_LABEL[e]).join(", ") || "nothing"}</dd>
           </dl>

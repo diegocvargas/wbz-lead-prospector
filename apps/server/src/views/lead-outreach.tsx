@@ -1,3 +1,4 @@
+import type { FollowUpState } from "@wbz/core";
 import type { messages, scores } from "@wbz/db";
 import type { Draft } from "../services/drafts.ts";
 import { CHANNEL_LABEL } from "./approvals.tsx";
@@ -76,12 +77,28 @@ export function ScoresTab(p: { leadId: string; score: Score | null; audited: boo
   );
 }
 
+function FollowUpLine(p: { state: FollowUpState }) {
+  const s = p.state;
+  if (s.kind === "none") return null;
+  return (
+    <p class="small muted">
+      Follow-ups:{" "}
+      {s.kind === "ended"
+        ? `over, ${s.reason}.`
+        : s.kind === "in_progress"
+          ? `follow-up ${s.step} is being written, reviewed or sent.`
+          : `follow-up ${s.step} (${CHANNEL_LABEL[s.channel]}) will be drafted for your review ${s.kind === "due" ? "now" : `on ${fmtDate(s.at)}`}, unless they answer first.`}
+    </p>
+  );
+}
+
 export function DraftsTab(p: {
   leadId: string;
   isBranch: boolean;
   drafts: Draft[];
   messages: (typeof messages.$inferSelect)[];
   blockers: string[];
+  followUp: FollowUpState;
 }) {
   const byDraft = new Map(p.messages.map((m) => [m.draftId, m]));
   return (
@@ -100,6 +117,7 @@ export function DraftsTab(p: {
               : "Two versions for each channel on record that has no draft waiting."}
         </span>
       </p>
+      <FollowUpLine state={p.followUp} />
       {p.drafts.length === 0 ? (
         <EmptyState>No drafts yet.</EmptyState>
       ) : (
@@ -108,8 +126,8 @@ export function DraftsTab(p: {
           return (
             <section class="card draft">
               <p>
-                <strong>{CHANNEL_LABEL[d.channel]}</strong> version {d.variant}{" "}
-                <Badge kind={d.status}>{d.status}</Badge>{" "}
+                <strong>{CHANNEL_LABEL[d.channel]}</strong> {d.step > 0 && <Badge>follow-up {d.step}</Badge>} version{" "}
+                {d.variant} <Badge kind={d.status}>{d.status}</Badge>{" "}
                 {m && (
                   <a href="/outbox">
                     <Badge kind={m.status}>{m.status}</Badge>

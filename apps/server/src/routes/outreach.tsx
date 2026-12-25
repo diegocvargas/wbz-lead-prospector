@@ -15,6 +15,7 @@ import {
   recipients,
   regenerateDraft,
   rejectDraft,
+  sentBefore,
 } from "../services/drafts.ts";
 import {
   actOnMessage,
@@ -50,10 +51,11 @@ export function outreachRoutes(app: App) {
     let item = wanted?.draft.status === "pending" ? wanted : null;
     if (!item && queue[0]) item = await getDraft(rt.db, queue[0].id);
     const to = item ? ((await recipients(rt.db, item.company))[item.draft.channel] ?? null) : null;
-    const [score, audit, undrafted] = await Promise.all([
+    const [score, audit, undrafted, thread] = await Promise.all([
       item ? latestScore(rt.db, item.company.id) : null,
       item ? latestAudit(rt.db, item.company.id) : null,
       countAwaitingDraft(rt.db),
+      item?.draft.step ? sentBefore(rt.db, item.company.id, item.draft.channel, item.draft.step) : [],
     ]);
     if (item && typed) item = { ...item, draft: { ...item.draft, ...typed } };
     const { brand, outreach } = rt.settings.config;
@@ -70,6 +72,8 @@ export function outreachRoutes(app: App) {
             : null
         }
         limits={outreach}
+        thread={thread}
+        repliesRead={Boolean(rt.mailbox)}
         draftingBlockers={draftingBlockers(rt)}
         sendingBlockers={sendingBlockers(rt)}
         undrafted={undrafted}

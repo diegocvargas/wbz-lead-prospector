@@ -4,6 +4,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import type { EmailSender } from "../lib/email.ts";
 import type { Settings } from "../lib/env.ts";
+import type { MailboxReader } from "../lib/mailbox.ts";
 import type { Prompts } from "../lib/prompts.ts";
 import type { FetchLike, Resolver } from "../lib/safe-fetch.ts";
 import type { JobQueue, Runtime } from "../services/runtime.ts";
@@ -36,6 +37,7 @@ export interface AppIo {
   resolve: Resolver;
   prompts: Prompts;
   email: EmailSender | null;
+  mailbox?: MailboxReader | null;
 }
 
 const uuid = z.uuid();

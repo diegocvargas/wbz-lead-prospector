@@ -1,6 +1,7 @@
 import { maskContacts, type NotifyEvent, slotLabel } from "@wbz/core";
 import { calls, companies, type DbOrTx } from "@wbz/db";
 import { eq } from "drizzle-orm";
+import { digestLines } from "./digest.ts";
 import { enqueue } from "./jobs.ts";
 import type { Runtime } from "./runtime.ts";
 
@@ -10,7 +11,7 @@ import type { Runtime } from "./runtime.ts";
  */
 
 const TITLE: Record<NotifyEvent, string> = {
-  new_reply: "💬 Novo contato no WhatsApp",
+  new_reply: "💬 Nova resposta",
   qualified: "⭐ Lead qualificado",
   call_booked: "📅 Conversa agendada",
   call_changed: "📅 Mudança em uma conversa agendada",
@@ -63,6 +64,7 @@ export async function queueNotice(
 export async function runNotify(rt: Runtime, payload: Record<string, unknown>) {
   const event = payload.event as NotifyEvent;
   const n = payload as Notice;
+  if (event === "daily_digest") return deliver(rt, TITLE[event], await digestLines(rt));
   const [company] = n.companyId
     ? await rt.db.select({ name: companies.name }).from(companies).where(eq(companies.id, n.companyId))
     : [];

@@ -1,3 +1,4 @@
+import { maskContacts } from "@wbz/core";
 import type { MiddlewareHandler } from "hono";
 
 /**
@@ -23,6 +24,8 @@ export const logPath = (url: string) => new URL(url).pathname.replace(/^\/o\/.*/
 
 export function logError(err: unknown, context: Record<string, unknown> = {}) {
   const e = err instanceof Error ? err : new Error(String(err));
-  // Message and stack only; never the request body or row data.
-  console.error(JSON.stringify({ msg: "error", error: e.name, message: e.message, stack: e.stack, ...context }));
+  // Message and stack only; never the request body or row data. A failed query
+  // or a mail server's answer quotes the values it was given, so contacts are masked.
+  const stack = maskContacts(e.stack ?? "");
+  console.error(JSON.stringify({ msg: "error", error: e.name, message: maskContacts(e.message), stack, ...context }));
 }

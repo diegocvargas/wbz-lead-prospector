@@ -100,7 +100,7 @@ export function checkDraft(d: DraftCheckInput): DraftIssue[] {
     if (!d.subject?.trim()) error("The email has no subject.");
     else {
       if (/[\r\n]/.test(d.subject)) error("The subject must be a single line.");
-      if (countWords(d.subject) > d.limits.subjectMaxWords)
+      if (countWords(d.subject.replace(/^re:\s*/i, "")) > d.limits.subjectMaxWords)
         warn(`Subject has more than ${d.limits.subjectMaxWords} words.`);
     }
     if (words > d.limits.emailMaxWords) warn(`Email has ${words} words (limit ${d.limits.emailMaxWords}).`);

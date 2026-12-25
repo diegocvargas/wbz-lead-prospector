@@ -1,4 +1,4 @@
-import { PLATFORMS, STAGES, TIERS } from "@wbz/core";
+import { CONTACTABLE_STAGES, type FollowUpState, PLATFORMS, STAGES, TIERS } from "@wbz/core";
 import type {
   audits,
   calls,
@@ -175,6 +175,7 @@ export interface LeadPageProps {
   qualification: typeof qualifications.$inferSelect | null;
   calls: (typeof calls.$inferSelect)[];
   draftingBlockers: string[];
+  followUp: FollowUpState;
   assistantEnabled: boolean;
   crm: { links: CrmLink[]; enabled: boolean; baseUrl: string | null };
   group: { id: string; name: string; city: string | null; groupId: string | null; stage: string }[];
@@ -237,6 +238,7 @@ export function LeadPage(p: LeadPageProps) {
               drafts={p.drafts}
               messages={p.messages}
               blockers={p.draftingBlockers}
+              followUp={CONTACTABLE_STAGES.includes(c.stage) ? p.followUp : STOPPED}
             />
           ) : (
             <Overview {...p} />
@@ -251,6 +253,8 @@ export function LeadPage(p: LeadPageProps) {
     </Layout>
   );
 }
+
+const STOPPED: FollowUpState = { kind: "none" };
 
 const TAB_LABEL = {
   overview: "Overview",

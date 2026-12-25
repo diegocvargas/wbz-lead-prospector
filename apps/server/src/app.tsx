@@ -43,6 +43,7 @@ import {
   updateCampaignLlmBudget,
 } from "./services/discovery.ts";
 import { draftingBlockers, leadDrafts } from "./services/drafts.ts";
+import { leadFollowUp } from "./services/follow-ups.ts";
 import { ImportTooLargeError, runImport } from "./services/import.ts";
 import { getProfile, instagramEnabled } from "./services/instagram.ts";
 import { enqueue, listJobs, retryJob } from "./services/jobs.ts";
@@ -62,6 +63,7 @@ import {
   mergeCandidate,
   ungroupLead,
 } from "./services/leads.ts";
+import { mailboxProblems, mailboxState } from "./services/mailbox.ts";
 import { notificationBlockers, sendTestNotice } from "./services/notify.ts";
 import { leadMessages, sendingBlockers } from "./services/outbox.ts";
 import { type JobQueue, placesLimiter, type Runtime } from "./services/runtime.ts";
@@ -164,6 +166,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
       placesLimiter: placesLimiter(config.places.ratePerSecond),
       prompts: io.prompts,
       email: io.email,
+      mailbox: io.mailbox ?? null,
     });
     try {
       await next();
@@ -275,20 +278,33 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
     const lead = await getLead(c.var.db, id);
     if (!lead) return c.notFound();
     const tab = z.enum(LEAD_TABS).catch("overview").parse(c.req.query("tab"));
-    const [score, drafts, sent, audit, pendingAudit, group, links, threads, [qualification], leadCalls, profile] =
-      await Promise.all([
-        latestScore(c.var.db, id),
-        leadDrafts(c.var.db, id),
-        leadMessages(c.var.db, id),
-        latestAudit(c.var.db, id),
-        auditPending(c.var.db, id),
-        getGroup(c.var.db, lead.company),
-        linksOf(c.var.db, id),
-        leadConversations(c.var.db, id),
-        c.var.db.select().from(qualifications).where(eq(qualifications.companyId, id)),
-        c.var.db.select().from(calls).where(eq(calls.companyId, id)).orderBy(desc(calls.startsAt)),
-        getProfile(c.var.db, id),
-      ]);
+    const [
+      score,
+      drafts,
+      sent,
+      audit,
+      pendingAudit,
+      group,
+      links,
+      threads,
+      [qualification],
+      leadCalls,
+      profile,
+      followUp,
+    ] = await Promise.all([
+      latestScore(c.var.db, id),
+      leadDrafts(c.var.db, id),
+      leadMessages(c.var.db, id),
+      latestAudit(c.var.db, id),
+      auditPending(c.var.db, id),
+      getGroup(c.var.db, lead.company),
+      linksOf(c.var.db, id),
+      leadConversations(c.var.db, id),
+      c.var.db.select().from(qualifications).where(eq(qualifications.companyId, id)),
+      c.var.db.select().from(calls).where(eq(calls.companyId, id)).orderBy(desc(calls.startsAt)),
+      getProfile(c.var.db, id),
+      leadFollowUp(c.var.rt, id),
+    ]);
     const text = LEAD_DONE[c.req.query("added") ?? ""];
     return c.html(
       <LeadPage
@@ -306,6 +322,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
         calls={leadCalls}
         instagram={{ profile, enabled: instagramEnabled(c.var.rt) }}
         draftingBlockers={draftingBlockers(c.var.rt)}
+        followUp={followUp}
         assistantEnabled={Boolean(env.ANTHROPIC_API_KEY)}
         crm={{ links, enabled: crmEnabled(c.var.rt), baseUrl: env.CRM_BASE_URL ?? null }}
       />,
@@ -699,7 +716,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
 
   // ---- Settings (read-only) -------------------------------------------------
 
-  const settingsPage = (rt: Runtime, flash: FlashMessage = null) => (
+  const settingsPage = async (rt: Runtime, flash: FlashMessage = null) => (
     <SettingsPage
       flash={flash}
       config={config}
@@ -713,6 +730,8 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
         bot: botBlockers(rt),
         booking: bookingBlockers(rt),
         notifications: notificationBlockers(rt),
+        mailbox: mailboxProblems(rt, await mailboxState(rt)),
+        instagram: instagramEnabled(rt) ? [] : ["INSTAGRAM_ACCESS_TOKEN is not set"],
       }}
       secrets={[
         ["DATABASE_URL", Boolean(env.DATABASE_URL), "Postgres connection"],
@@ -739,11 +758,11 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
     />
   );
 
-  app.get("/settings", (c) => c.html(settingsPage(c.var.rt)));
+  app.get("/settings", async (c) => c.html(await settingsPage(c.var.rt)));
 
   app.post("/settings/test-notification", async (c) => {
     const r = await sendTestNotice(c.var.rt);
-    return c.html(settingsPage(c.var.rt, { kind: r.ok ? "ok" : "error", text: r.text }));
+    return c.html(await settingsPage(c.var.rt, { kind: r.ok ? "ok" : "error", text: r.text }));
   });
 
   // ---- Errors --------------------------------------------------------------
