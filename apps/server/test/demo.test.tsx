@@ -1,4 +1,14 @@
-import { appState, calls, companies, conversations, drafts, instagramProfiles, messages, stageEvents } from "@wbz/db";
+import {
+  appState,
+  calls,
+  companies,
+  conversations,
+  drafts,
+  instagramProfiles,
+  messages,
+  stageEvents,
+  suppressions,
+} from "@wbz/db";
 import { sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.tsx";
@@ -123,6 +133,9 @@ describe("demo data", () => {
     await expect(seedDemo(makeRuntime(db, fakeHttp([]).http).rt)).rejects.toThrow("ENVIRONMENT=demo");
     await minuteTick(demo().rt);
     expect((await db.select().from(companies)).map((c) => c.name)).toEqual(["Real"]);
+    await db.delete(companies);
+    await db.insert(suppressions).values({ kind: "email", valueHash: "x", reason: "opted out" });
+    await expect(seedDemo(demo().rt)).rejects.toThrow("database of its own");
   });
 });
 

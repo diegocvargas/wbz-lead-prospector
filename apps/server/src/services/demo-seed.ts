@@ -247,8 +247,13 @@ export async function seedDemo(rt: Runtime) {
   await rt.db.transaction(async (tx) => {
     // Two clocks at once: the second waits, then replaces the data with the same data.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('demo-seed'))`);
-    if (!(await getState(tx, MARKER)) && (await tx.$count(companies)) > 0) {
-      throw new Error("This database has leads that the demo did not write. Give the demo a database of its own.");
+    if (!(await getState(tx, MARKER))) {
+      // An opt-out list alone is worth protecting: losing it would mean writing to those people again.
+      for (const table of [companies, campaigns, suppressions]) {
+        if (await tx.$count(table)) {
+          throw new Error("This database has data that the demo did not write. Give the demo a database of its own.");
+        }
+      }
     }
     await tx.execute(sql`truncate companies, campaigns, imports, jobs, api_cache, cnpj_runs, suppressions, llm_calls,
       audit_log, assistant_chats, app_state cascade`);
