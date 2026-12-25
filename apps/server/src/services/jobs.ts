@@ -60,8 +60,12 @@ export async function dispatch(queue: JobQueue, ids: (string | null)[], opts: { 
   for (const id of ids) if (id) await queue.send(id, 0, opts.urgent ?? false);
 }
 
-/** Discovery pages run before audits: they are few, and each one feeds many audits. */
-export const isUrgent = (kind: JobKind) => kind === "discover_query";
+/**
+ * Someone is waiting for a WhatsApp reply, so those go first. Discovery pages
+ * run before audits: they are few, and each one feeds many audits.
+ */
+const URGENT: readonly JobKind[] = ["wa_reply", "wa_send", "notify", "discover_query"];
+export const isUrgent = (kind: JobKind) => URGENT.includes(kind);
 
 /**
  * Run one job if it is due. Safe to call twice for the same id (a queue may
@@ -99,6 +103,9 @@ export async function runJob(
           lastError: `Waiting: ${err.message}`.slice(0, 500),
         })
         .where(eq(jobs.id, job.id));
+      // A short wait (another worker holds the conversation) should not depend on the next sweep.
+      const seconds = (err.until.getTime() - rt.now().getTime()) / 1000;
+      if (seconds <= 60) await rt.queue.send(job.id, Math.max(0, seconds) + 1, isUrgent(job.kind));
       return "pending";
     }
     const message = errorSummary(err);
@@ -146,7 +153,7 @@ export async function sweepJobs(rt: Runtime, limit = 50): Promise<number> {
     .select({ id: jobs.id, kind: jobs.kind })
     .from(jobs)
     .where(and(inArray(jobs.status, ["pending", "failed"]), lte(jobs.runAfter, now)))
-    .orderBy(sql`${jobs.kind} = 'discover_query' desc`, jobs.runAfter)
+    .orderBy(sql`${inArray(jobs.kind, [...URGENT])} desc`, jobs.runAfter)
     .limit(limit);
   for (const j of due) await rt.queue.send(j.id, 0, isUrgent(j.kind));
   return due.length;

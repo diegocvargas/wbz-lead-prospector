@@ -1,6 +1,7 @@
+import type { AssistantProposal } from "@wbz/core";
 import type { assistantChats, assistantMessages } from "@wbz/db";
 import { type FlashMessage, fmtDate, Layout } from "./layout.tsx";
-import { Blockers, PageHeader } from "./ui.tsx";
+import { Badge, Blockers, PageHeader } from "./ui.tsx";
 
 type Chat = typeof assistantChats.$inferSelect;
 
@@ -55,13 +56,16 @@ export function AssistantPage(p: {
                         ))}
                     </p>
                   )}
+                  {m.proposals.map((x, i) => (
+                    <ProposalCard messageId={m.id} index={i} proposal={x} />
+                  ))}
                 </li>
               ))}
             </ol>
           ) : (
             <p class="muted">
-              Ask about your leads, scores and drafts. It only reads: it can't change, approve or send anything. Try "
-              {EXAMPLES.join('", "')}"
+              Ask about your leads, scores, drafts and conversations. It can suggest a change, which happens only if you
+              confirm it. It can't approve or send anything. Try "{EXAMPLES.join('", "')}"
             </p>
           )}
           <AskForm chatId={p.chat?.chat.id} question={p.question} enabled={p.enabled} />
@@ -93,6 +97,41 @@ export function AssistantPage(p: {
   );
 }
 
+/** What the button does is spelled out in full, because the text comes from a model. */
+function ProposalCard(p: { messageId: string; index: number; proposal: AssistantProposal }) {
+  const x = p.proposal;
+  const what =
+    x.kind === "stage" ? (
+      <>
+        Move to <Badge>{x.stage}</Badge>
+        {x.note && `, with the note "${x.note}"`}
+      </>
+    ) : x.kind === "note" ? (
+      <>Add the note "{x.note}"</>
+    ) : (
+      <>Rewrite the draft: "{x.note}"</>
+    );
+  return (
+    <div class="proposal">
+      <p>
+        <a href={`/leads/${x.leadId}`}>{x.leadName}</a>: {what}
+      </p>
+      {x.status === "open" ? (
+        <form method="post" action={`/assistant/messages/${p.messageId}/proposals/${p.index}`} class="actions">
+          <button type="submit" name="action" value="confirm">
+            Confirm
+          </button>
+          <button type="submit" name="action" value="dismiss" class="secondary">
+            Dismiss
+          </button>
+        </form>
+      ) : (
+        <p class="small muted">{x.status === "done" ? "Done." : "Dismissed."}</p>
+      )}
+    </div>
+  );
+}
+
 export function AskForm(p: {
   chatId?: string | undefined;
   leadId?: string | undefined;
@@ -100,7 +139,7 @@ export function AskForm(p: {
   enabled: boolean;
 }) {
   return (
-    <form method="post" action="/assistant" class="ask">
+    <form method="post" action="/assistant" class="ask" data-stream="/assistant/stream">
       {p.chatId && <input type="hidden" name="chatId" value={p.chatId} />}
       {p.leadId && <input type="hidden" name="leadId" value={p.leadId} />}
       <label>

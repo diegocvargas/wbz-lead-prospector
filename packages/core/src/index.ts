@@ -1,3 +1,4 @@
+export * from "./booking.ts";
 export * from "./config.ts";
 export * from "./crm.ts";
 export * from "./dedupe.ts";
@@ -10,6 +11,8 @@ export * from "./mapping.ts";
 export * from "./normalize.ts";
 export * from "./outreach.ts";
 export * from "./places.ts";
+export * from "./proposals.ts";
+export * from "./qualification.ts";
 export * from "./reviews.ts";
 export * from "./schedule.ts";
 export * from "./scoring.ts";
@@ -18,3 +21,4 @@ export * from "./similarity.ts";
 export * from "./ssrf.ts";
 export * from "./stages.ts";
 export * from "./suppression.ts";
+export * from "./whatsapp.ts";

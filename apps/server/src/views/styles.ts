@@ -84,4 +84,12 @@ ul.issues { list-style:none; padding:8px 12px; margin:0 0 12px; border-radius:6p
 .chart { margin:0; background:#fff; border:1px solid var(--line); border-radius:8px; padding:12px 16px; } .chart svg { display:block; width:100%; height:auto; }
 .chart .bar path { fill:var(--accent); } .chart .hit { fill:transparent; } .chart .bar:hover .hit { fill:#eef2f7; }
 .chart .grid-line { stroke:var(--line); stroke-width:1; } .chart text { font-size:11px; fill:var(--muted); } .chart text.value { fill:var(--fg); font-weight:600; }
+.proposal { border-top:1px solid var(--line); margin-top:12px; padding-top:8px; } .proposal p { margin:0 0 8px; }
+.thread { list-style:none; padding:0; margin:0 0 16px; display:flex; flex-direction:column; gap:8px; }
+.thread li { max-width:80%; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:#fff; align-self:flex-start; }
+.thread li.bot, .thread li.operator, .thread li.system { align-self:flex-end; background:#eef2f7; } .thread li.operator { background:#e8f5ec; }
+.thread .text { white-space:pre-wrap; overflow-wrap:anywhere; } .thread .choices { display:flex; gap:4px; flex-wrap:wrap; margin-top:6px; }
+.badge.human { background:#fff4e5; } .badge.bot, .badge.booked { background:#e8f5ec; color:var(--ok); } .badge.no_show { background:#fdecea; color:var(--err); }
+.grid > .wide { grid-column:1/-1; }
+.stack form { margin-top:8px; }
 `;

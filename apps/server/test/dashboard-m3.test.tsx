@@ -92,7 +92,14 @@ async function lead(over: Partial<typeof companies.$inferInsert> = {}) {
 
 describe("auth on every route", () => {
   it("only the health check, favicon and opt-out pages are public", async () => {
-    const { app } = makeApp({ ...OUTREACH_ENV, CRM_WEBHOOK_SECRET: `whsec_${"k".repeat(40)}` });
+    const { app } = makeApp({
+      ...OUTREACH_ENV,
+      CRM_WEBHOOK_SECRET: `whsec_${"k".repeat(40)}`,
+      WHATSAPP_PHONE_NUMBER_ID: "123456789012345",
+      WHATSAPP_ACCESS_TOKEN: "EAAG-test-access-token",
+      WHATSAPP_APP_SECRET: "meta-app-secret-0123",
+      WHATSAPP_VERIFY_TOKEN: "verify-token-0123456",
+    });
     const routes = [...new Set(app.routes.filter((r) => r.method !== "ALL").map((r) => `${r.method} ${r.path}`))];
     expect(routes.length).toBeGreaterThan(40);
     const open: string[] = [];
@@ -109,20 +116,28 @@ describe("auth on every route", () => {
       "GET /o/opt-out.js",
       "POST /o/:token",
     ]);
-    // Public too, but it answers 401 by itself: the signature is its authorisation (crm.test.tsx).
-    expect(routes).toContain("POST /webhooks/crm");
+    // Public too, but they answer 401 by themselves: the signature is the authorisation (crm and whatsapp tests).
+    for (const r of ["POST /webhooks/crm", "GET /webhooks/whatsapp", "POST /webhooks/whatsapp"]) {
+      expect(routes).toContain(r);
+    }
   });
 });
 
 describe("screens with no data", () => {
-  it.each(["/", "/approvals", "/outbox", "/usage", "/assistant", "/leads?sort=priority&tier=A"])(
-    "%s renders",
-    async (path) => {
-      for (const env of [OUTREACH_ENV, {}] as Record<string, string>[]) {
-        expect((await makeApp(env).get(path)).status).toBe(200);
-      }
-    },
-  );
+  it.each([
+    "/",
+    "/approvals",
+    "/outbox",
+    "/usage",
+    "/assistant",
+    "/conversations",
+    "/calls",
+    "/leads?sort=priority&tier=A",
+  ])("%s renders", async (path) => {
+    for (const env of [OUTREACH_ENV, {}] as Record<string, string>[]) {
+      expect((await makeApp(env).get(path)).status).toBe(200);
+    }
+  });
   it("says what is missing when nothing is configured", async () => {
     const { get } = makeApp({});
     const today = await page(get("/"));

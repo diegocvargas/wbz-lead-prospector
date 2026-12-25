@@ -9,10 +9,19 @@ const PURPOSE: Record<string, string> = {
   draft: "Drafts",
   review_summary: "Review summaries",
   assistant: "Assistant",
+  whatsapp: "WhatsApp agent",
 };
 const shortDay = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 
-export function UsagePage(p: { report: Report; dailyBudgetUsd: number; assistant: { used: number; cap: number } }) {
+export function UsagePage(p: {
+  report: Report;
+  /** Everything under the daily cap: not the WhatsApp agent. */
+  today: number;
+  dailyBudgetUsd: number;
+  assistant: { used: number; cap: number };
+  agent: { used: number; cap: number };
+  whatsappMessageUsd: number;
+}) {
   const r = p.report;
   return (
     <Layout title="Usage and costs" active="/usage">
@@ -20,7 +29,7 @@ export function UsagePage(p: { report: Report; dailyBudgetUsd: number; assistant
       <div class="grid">
         <section class="card">
           <h2>Claude today</h2>
-          <Meter used={r.today} cap={p.dailyBudgetUsd} label="Claude spend today" format={fmtUsd} />
+          <Meter used={p.today} cap={p.dailyBudgetUsd} label="Claude spend today" format={fmtUsd} />
           <p class="small muted">Every call stops at the cap and starts again at midnight.</p>
         </section>
         <section class="card">
@@ -29,8 +38,20 @@ export function UsagePage(p: { report: Report; dailyBudgetUsd: number; assistant
           <p class="small muted">Part of the daily cap.</p>
         </section>
         <section class="card">
+          <h2>WhatsApp agent today</h2>
+          <Meter used={p.agent.used} cap={p.agent.cap} label="WhatsApp agent spend today" format={fmtUsd} />
+          <p class="small muted">Its own cap. When it is reached, conversations are handed to you.</p>
+        </section>
+        <section class="card">
           <h2>Claude, last 30 days</h2>
           <p class="tile-n">{fmtUsd(r.month)}</p>
+        </section>
+        <section class="card">
+          <h2>WhatsApp messages, last 30 days</h2>
+          <p class="tile-n">{r.whatsappMessages}</p>
+          <p class="small muted">
+            About {fmtUsd(r.whatsappMessages * p.whatsappMessageUsd)} at Meta's list price for Brazil.
+          </p>
         </section>
       </div>
 

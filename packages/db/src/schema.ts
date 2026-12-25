@@ -1,5 +1,9 @@
 import {
+  type AssistantProposal,
   AUDIT_STATUSES,
+  BOOKING_PROVIDERS,
+  BUDGET_RANGES,
+  CALL_STATUSES,
   CAMPAIGN_STATUSES,
   CHANNELS,
   DEDUPE_RULES,
@@ -11,14 +15,20 @@ import {
   MESSAGE_STATUSES,
   PLATFORMS,
   type ScorePoint,
+  SERVICE_INTERESTS,
   STAGES,
   SUPPRESSION_KINDS,
   TIERS,
+  TIMELINES,
+  WA_AUTHORS,
+  WA_STATUSES,
+  type WaContent,
 } from "@wbz/core";
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
   bigint,
+  bigserial,
   boolean,
   check,
   doublePrecision,
@@ -555,12 +565,132 @@ export const crmSync = pgTable("crm_sync", {
   lastError: text("last_error"),
 });
 
+/**
+ * One WhatsApp thread, always started by the other side. A person is known by
+ * phone, by Meta's business-scoped user id, or both.
+ */
+export const conversations = pgTable(
+  "conversations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    /** Digits as Meta sends them. Replies go to exactly this. */
+    waId: text("wa_id"),
+    waUserId: text("wa_user_id"),
+    phoneE164: text("phone_e164"),
+    profileName: text("profile_name"),
+    /** `human`: the bot is paused and the operator answers. */
+    mode: text("mode", { enum: ["bot", "human"] })
+      .notNull()
+      .default("bot"),
+    handoffReason: text("handoff_reason"),
+    handoffAt: timestamp("handoff_at", { withTimezone: true }),
+    /** The 24h window counts from here. */
+    lastInboundAt: timestamp("last_inbound_at", { withTimezone: true }),
+    lastMessageAt: timestamp("last_message_at", { withTimezone: true }).notNull().defaultNow(),
+    /** When the operator last opened it; older inbound messages count as seen. */
+    seenAt: timestamp("seen_at", { withTimezone: true }),
+    /** One worker at a time writes the reply, and one sends. */
+    agentLease: timestamp("agent_lease", { withTimezone: true }),
+    sendLease: timestamp("send_lease", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("conversations_wa_id_key").on(t.waId),
+    uniqueIndex("conversations_wa_user_key").on(t.waUserId),
+    index("conversations_company_idx").on(t.companyId),
+    index("conversations_last_idx").on(t.lastMessageAt, t.id),
+    check("conversations_identity", sql`${t.waId} is not null or ${t.waUserId} is not null`),
+  ],
+);
+
+export const waMessages = pgTable(
+  "wa_messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Order inside the thread, including messages written in the same instant. */
+    seq: bigserial("seq", { mode: "number" }).notNull(),
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    author: text("author", { enum: WA_AUTHORS }).notNull(),
+    status: text("status", { enum: WA_STATUSES }).notNull(),
+    text: text("text").notNull(),
+    /** Outgoing: what is sent. Null for inbound messages. */
+    content: jsonb("content").$type<WaContent>(),
+    /** Inbound: false for audio and other media the bot can't read. */
+    readable: boolean("readable").notNull().default(true),
+    /** Inbound: value behind the tapped button. */
+    tapped: text("tapped"),
+    /** Meta's id. Makes a repeated webhook a no-op. */
+    waMessageId: text("wa_message_id"),
+    /** The inbound message a bot reply answers. A retried job finds its reply here instead of writing another. */
+    replyTo: uuid("reply_to").references((): AnyPgColumn => waMessages.id, { onDelete: "cascade" }),
+    /** May still go after an opt-out: the single goodbye. */
+    farewell: boolean("farewell").notNull().default(false),
+    error: text("error"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("wa_messages_wa_id_key").on(t.waMessageId),
+    index("wa_messages_conversation_idx").on(t.conversationId, t.seq),
+    index("wa_messages_reply_idx").on(t.replyTo),
+    index("wa_messages_sent_idx").on(t.sentAt),
+  ],
+);
+
+/** What the bot learned. One per lead, overwritten as the lead says more. */
+export const qualifications = pgTable("qualifications", {
+  companyId: uuid("company_id")
+    .primaryKey()
+    .references(() => companies.id, { onDelete: "cascade" }),
+  mainPain: text("main_pain"),
+  serviceInterest: text("service_interest", { enum: SERVICE_INTERESTS }),
+  timeline: text("timeline", { enum: TIMELINES }),
+  decisionMaker: boolean("decision_maker"),
+  budgetRange: text("budget_range", { enum: BUDGET_RANGES }),
+  ...timestamps,
+});
+
+/** A video call on the operator's calendar. The calendar is the source of truth for its time. */
+export const calls = pgTable(
+  "calls",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    conversationId: uuid("conversation_id").references(() => conversations.id, { onDelete: "set null" }),
+    provider: text("provider", { enum: BOOKING_PROVIDERS }).notNull(),
+    /** The calendar's id for it. */
+    externalId: text("external_id"),
+    status: text("status", { enum: CALL_STATUSES }).notNull(),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+    meetingUrl: text("meeting_url"),
+    /** Where the operator opens or moves it. */
+    manageUrl: text("manage_url"),
+    note: text("note"),
+    syncedAt: timestamp("synced_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    index("calls_company_idx").on(t.companyId),
+    index("calls_starts_idx").on(t.startsAt),
+    // Two leads can't get the same time, even if both ask in the same second.
+    uniqueIndex("calls_slot_key").on(t.startsAt).where(sql`${t.status} in ('pending', 'booked')`),
+  ],
+);
+
 /** Every Claude call: tokens and cost. No prompt or answer text. */
 export const llmCalls = pgTable(
   "llm_calls",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    purpose: text("purpose", { enum: ["score", "draft", "review_summary", "assistant"] }).notNull(),
+    purpose: text("purpose", { enum: ["score", "draft", "review_summary", "assistant", "whatsapp"] }).notNull(),
     model: text("model").notNull(),
     companyId: uuid("company_id").references(() => companies.id, { onDelete: "set null" }),
     campaignId: uuid("campaign_id").references(() => campaigns.id, { onDelete: "set null" }),
@@ -615,6 +745,8 @@ export const assistantMessages = pgTable(
     /** Leads whose data this answer used; deleting one of them deletes the chat (LGPD). */
     leadIds: jsonb("lead_ids").$type<string[]>().notNull().default([]),
     tools: jsonb("tools").$type<string[]>().notNull().default([]),
+    /** Changes the assistant suggested. Nothing happens until the operator confirms one. */
+    proposals: jsonb("proposals").$type<AssistantProposal[]>().notNull().default([]),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("assistant_messages_chat_idx").on(t.chatId, t.createdAt)],

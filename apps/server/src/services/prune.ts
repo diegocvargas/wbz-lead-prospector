@@ -1,4 +1,4 @@
-import { assistantChats, audits, companies, fieldSources } from "@wbz/db";
+import { assistantChats, audits, companies, conversations, fieldSources } from "@wbz/db";
 import { and, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { pruneCache } from "./google.ts";
 import type { Runtime } from "./runtime.ts";
@@ -18,7 +18,8 @@ const PRUNABLE: Record<string, (keyof typeof companies.$inferInsert)[]> = {
  * 1. Expired API cache rows.
  * 2. Audit raw parts (HTML excerpt) older than audit.rawRetentionDays.
  * 3. Review summaries past the Places TTL, and old assistant chats.
- * 4. Google Places values past their TTL, unless another source (the site
+ * 4. WhatsApp conversations silent for whatsapp.retentionDays.
+ * 5. Google Places values past their TTL, unless another source (the site
  *    itself, CNPJ, a manual import) also backs the same field.
  */
 export async function runPrune(rt: Runtime) {
@@ -40,6 +41,9 @@ export async function runPrune(rt: Runtime) {
 
   const chatsBefore = new Date(now.getTime() - rt.settings.config.assistant.retentionDays * 86_400_000);
   await rt.db.delete(assistantChats).where(lt(assistantChats.updatedAt, chatsBefore));
+
+  const threadsBefore = new Date(now.getTime() - rt.settings.config.whatsapp.retentionDays * 86_400_000);
+  await rt.db.delete(conversations).where(lt(conversations.lastMessageAt, threadsBefore));
 
   await rt.db.transaction(async (tx) => {
     const expired = await tx

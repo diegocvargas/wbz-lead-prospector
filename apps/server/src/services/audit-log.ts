@@ -17,13 +17,23 @@ export type AuditAction =
   | "suppression.add"
   | "crm.sent"
   | "crm.send_by_hand"
-  | "campaign.cap";
+  | "campaign.cap"
+  | "conversation.take_over"
+  | "conversation.resume_bot"
+  | "conversation.operator_message"
+  | "call.booked"
+  | "call.cancelled"
+  | "call.outcome"
+  | "assistant.confirm";
 
 /** Append-only. Keep `details` free of contact data and message text. */
 export async function logAction(
   db: DbOrTx,
   action: AuditAction,
-  entity: { type: "lead" | "draft" | "message" | "campaign" | "suppression"; id: string | null },
+  entity: {
+    type: "lead" | "draft" | "message" | "campaign" | "suppression" | "conversation" | "call";
+    id: string | null;
+  },
   details: Record<string, unknown> = {},
   actor: "user" | "system" = "user",
 ) {

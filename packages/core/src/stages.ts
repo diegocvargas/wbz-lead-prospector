@@ -23,12 +23,20 @@ export const LEAD_SOURCES = [
   "cnpj",
   "instagram",
   "website_audit",
+  "whatsapp",
 ] as const;
 
 export type LeadSource = (typeof LEAD_SOURCES)[number];
 
-export const SUPPRESSION_KINDS = ["email", "phone", "domain", "cnpj"] as const;
+export const SUPPRESSION_KINDS = ["email", "phone", "domain", "cnpj", "whatsapp"] as const;
 export type SuppressionKind = (typeof SUPPRESSION_KINDS)[number];
+/** Kinds a person can type in. `whatsapp` is Meta's user id, for people who hide their phone. */
+export const MANUAL_SUPPRESSION_KINDS = [
+  "email",
+  "phone",
+  "domain",
+  "cnpj",
+] as const satisfies readonly SuppressionKind[];
 
 export const DEDUPE_RULES = ["domain_city_mismatch", "phone_name_mismatch", "fuzzy_name_city"] as const;
 export type DedupeReviewRule = (typeof DEDUPE_RULES)[number];
@@ -48,6 +56,11 @@ export const JOB_KINDS = [
   "send_email",
   "crm_push",
   "crm_opt_out",
+  "wa_reply",
+  "wa_send",
+  "wa_reminder",
+  "calendar_remove",
+  "notify",
 ] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
@@ -105,3 +118,42 @@ export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
 
 /** Stages where a first-contact message still makes sense. */
 export const CONTACTABLE_STAGES: readonly Stage[] = ["discovered", "audited", "scored", "draft_ready", "contacted"];
+
+/**
+ * Stages where the bot may talk. After the proposal, or on a closed deal, a
+ * message goes straight to the operator.
+ */
+export const BOT_STAGES: readonly Stage[] = [...CONTACTABLE_STAGES, "replied", "qualified", "call_booked"];
+
+export const WA_AUTHORS = ["lead", "bot", "operator", "system"] as const;
+
+/** received: inbound. queued → sending → sent → delivered → read | failed. `cancelled`: took over, opted out or too late. */
+export const WA_STATUSES = [
+  "received",
+  "queued",
+  "sending",
+  "sent",
+  "delivered",
+  "read",
+  "failed",
+  "cancelled",
+] as const;
+export type WaMessageStatus = (typeof WA_STATUSES)[number];
+
+/** `pending`: the time is held here while the calendar is asked. */
+export const CALL_STATUSES = ["pending", "booked", "cancelled", "failed", "done", "no_show"] as const;
+export type CallStatus = (typeof CALL_STATUSES)[number];
+
+export const BOOKING_PROVIDERS = ["google", "cal"] as const;
+export type BookingProvider = (typeof BOOKING_PROVIDERS)[number];
+
+export const NOTIFY_EVENTS = [
+  "new_reply",
+  "qualified",
+  "call_booked",
+  "call_changed",
+  "handoff",
+  "waiting_message",
+  "problem",
+] as const;
+export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];

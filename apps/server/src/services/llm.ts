@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { llmCostUsd, nextDaySP, startOfDaySP } from "@wbz/core";
 import { campaignCompanies, campaigns, type DbOrTx, llmCalls } from "@wbz/db";
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Runtime } from "./runtime.ts";
 
@@ -17,7 +17,7 @@ export class LlmOffError extends Error {
 
 export class LlmBudgetError extends Error {
   constructor(
-    readonly scope: "daily" | "campaign" | "assistant",
+    readonly scope: "daily" | "campaign" | "assistant" | "agent",
     readonly retryAt: Date,
   ) {
     super(`Claude ${scope} budget reached`);
@@ -51,11 +51,17 @@ export async function campaignOf(db: DbOrTx, companyId: string): Promise<string 
   return row?.id ?? null;
 }
 
+/** Without a purpose: everything under the daily cap, which leaves out the WhatsApp agent (it has its own). */
 export async function llmSpentToday(db: DbOrTx, now: Date, purpose?: LlmPurpose): Promise<number> {
   const [row] = await db
     .select({ usd: sql<number>`coalesce(sum(${llmCalls.costUsd}), 0)::float8` })
     .from(llmCalls)
-    .where(and(gte(llmCalls.createdAt, startOfDaySP(now)), purpose ? eq(llmCalls.purpose, purpose) : undefined));
+    .where(
+      and(
+        gte(llmCalls.createdAt, startOfDaySP(now)),
+        purpose ? eq(llmCalls.purpose, purpose) : ne(llmCalls.purpose, "whatsapp"),
+      ),
+    );
   return row?.usd ?? 0;
 }
 
@@ -66,6 +72,12 @@ export async function llmSpentToday(db: DbOrTx, now: Date, purpose?: LlmPurpose)
 async function assertBudget(rt: Runtime, ctx: LlmContext) {
   const cfg = rt.settings.config.llm;
   const now = rt.now();
+  if (ctx.purpose === "whatsapp") {
+    if ((await llmSpentToday(rt.db, now, "whatsapp")) >= cfg.agentDailyBudgetUsd) {
+      throw new LlmBudgetError("agent", nextDaySP(now));
+    }
+    return;
+  }
   if ((await llmSpentToday(rt.db, now)) >= cfg.dailyBudgetUsd) throw new LlmBudgetError("daily", nextDaySP(now));
   if (ctx.purpose === "assistant" && (await llmSpentToday(rt.db, now, "assistant")) >= cfg.assistantDailyBudgetUsd) {
     throw new LlmBudgetError("assistant", nextDaySP(now));
@@ -102,6 +114,8 @@ export async function callClaude(
     ok: m.stop_reason === "end_turn" || m.stop_reason === "tool_use",
     note: m.stop_reason ?? "none",
   }),
+  /** Receives the answer as it is written. */
+  onText?: (delta: string) => void,
 ): Promise<Anthropic.Message> {
   const api = client(rt);
   const zero = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
@@ -110,7 +124,10 @@ export async function callClaude(
   }
   await assertBudget(rt, ctx);
   const started = Date.now();
-  const msg = await api.messages.create({ ...params, model: ctx.model });
+  const body = { ...params, model: ctx.model };
+  const msg = onText
+    ? await api.messages.stream(body).on("text", onText).finalMessage()
+    : await api.messages.create(body);
   const usage = {
     input: msg.usage.input_tokens,
     output: msg.usage.output_tokens,

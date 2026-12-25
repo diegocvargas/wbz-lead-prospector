@@ -1,12 +1,15 @@
-import { campaigns, companies, type Db, drafts, jobs, messages, stageEvents } from "@wbz/db";
-import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
+import { startOfDaySP } from "@wbz/core";
+import { calls, campaigns, companies, type Db, drafts, jobs, messages, stageEvents } from "@wbz/db";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
+import { waitingForOperator } from "./conversations.ts";
 import { countAwaitingDraft, draftingBlockers } from "./drafts.ts";
 import { llmSpentToday } from "./llm.ts";
 import { sendingBlockers, sendState } from "./outbox.ts";
 import type { Runtime } from "./runtime.ts";
 import { countUnscored } from "./scoring.ts";
 
-const WEEK = 7 * 86_400_000;
+const DAY = 86_400_000;
+const WEEK = 7 * DAY;
 
 /** Everything on the Today page. The 8:00 digest (M5) will send the same data. */
 export async function todayData(rt: Runtime) {
@@ -66,11 +69,29 @@ export async function todayData(rt: Runtime) {
         .limit(5),
     ]);
   const queued = await db.$count(messages, and(eq(messages.status, "queued"), eq(messages.channel, "email")));
+  const today = startOfDaySP(now);
+  const [todaysCalls, waiting] = await Promise.all([
+    db
+      .select({ call: calls, name: companies.name })
+      .from(calls)
+      .innerJoin(companies, eq(companies.id, calls.companyId))
+      .where(
+        and(
+          inArray(calls.status, ["booked", "done", "no_show"]),
+          gte(calls.startsAt, today),
+          lt(calls.startsAt, new Date(today.getTime() + DAY)),
+        ),
+      )
+      .orderBy(asc(calls.startsAt)),
+    waitingForOperator(db),
+  ]);
   const { config } = rt.settings;
   return {
     topLeads,
     pendingDrafts: pending[0]?.n ?? 0,
     replies,
+    todaysCalls,
+    waiting,
     byHand,
     failed,
     dead,

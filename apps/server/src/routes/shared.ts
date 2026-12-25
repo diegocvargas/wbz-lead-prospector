@@ -8,7 +8,15 @@ import type { Prompts } from "../lib/prompts.ts";
 import type { FetchLike, Resolver } from "../lib/safe-fetch.ts";
 import type { JobQueue, Runtime } from "../services/runtime.ts";
 
-export type AppEnv = { Variables: { db: Db; settings: Settings; rt: Runtime } };
+export type AppEnv = {
+  Variables: {
+    db: Db;
+    settings: Settings;
+    rt: Runtime;
+    /** Set by a route whose response streams: when it settles, the database may be closed. */
+    streaming?: Promise<unknown>;
+  };
+};
 export type App = Hono<AppEnv>;
 
 /**

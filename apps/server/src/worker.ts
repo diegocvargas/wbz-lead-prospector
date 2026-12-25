@@ -3,23 +3,30 @@ import assistantPrompt from "../../../prompts/dashboard-assistant.md";
 import outreachPrompt from "../../../prompts/outreach-draft.md";
 import reviewSummaryPrompt from "../../../prompts/review-summary.md";
 import scoringPrompt from "../../../prompts/scoring.md";
+import whatsappPrompt from "../../../prompts/whatsapp-agent.md";
 import { createApp } from "./app.tsx";
 import { smtpSender } from "./lib/email.ts";
 import { loadSettings, type Settings } from "./lib/env.ts";
 import { logError } from "./lib/log.ts";
 import type { Prompts } from "./lib/prompts.ts";
 import { dohResolver } from "./lib/safe-fetch.ts";
+import { callsTick } from "./services/calls.ts";
 import { crmTick } from "./services/crm.ts";
 import { JOB_HANDLERS } from "./services/handlers.ts";
 import { enqueue, runJob, sweepJobs } from "./services/jobs.ts";
 import { type JobQueue, placesLimiter, type Runtime } from "./services/runtime.ts";
 
-type Bindings = Record<string, unknown> & { JOBS?: Queue<{ jobId: string }> };
+type Bindings = Record<string, unknown> & { JOBS?: Queue<{ jobId: string }>; JOBS_LIVE?: Queue<{ jobId: string }> };
 
-/** Cloudflare Queues carry only the job id; the jobs table holds the state. */
-function cfQueue(binding: Bindings["JOBS"]): JobQueue {
+/**
+ * Cloudflare Queues carry only the job id; the jobs table holds the state.
+ * Urgent jobs have their own queue, so a WhatsApp reply never waits for a
+ * batch of website audits.
+ */
+function cfQueue(env: Bindings): JobQueue {
   return {
-    async send(jobId, delaySeconds = 0) {
+    async send(jobId, delaySeconds = 0, urgent = false) {
+      const binding = (urgent && env.JOBS_LIVE) || env.JOBS;
       if (!binding) return; // No queue bound: the cron sweep picks jobs up.
       await binding.send({ jobId }, { delaySeconds: Math.min(Math.ceil(delaySeconds), 43_200) });
     },
@@ -32,6 +39,7 @@ const prompts: Prompts = {
   outreach: outreachPrompt,
   reviewSummary: reviewSummaryPrompt,
   assistant: assistantPrompt,
+  whatsapp: whatsappPrompt,
 };
 
 const io = (s: Settings) => ({
@@ -56,7 +64,7 @@ function runtime(env: Bindings): { rt: Runtime; close: () => Promise<void> } {
     rt: {
       db,
       settings: s,
-      queue: cfQueue(env.JOBS),
+      queue: cfQueue(env),
       ...io(s),
       now: () => new Date(),
       placesLimiter: placesLimiter(s.config.places.ratePerSecond),
@@ -73,7 +81,7 @@ export default {
         s,
         async () => {
           const { db, close } = createNeonDb(s.env.DATABASE_URL);
-          return { db, settings: s, release: close, queue: cfQueue(env.JOBS) };
+          return { db, settings: s, release: close, queue: cfQueue(env) };
         },
         io(s),
       );
@@ -104,6 +112,7 @@ export default {
       try {
         await sweepJobs(rt);
         await crmTick(rt);
+        await callsTick(rt);
         if (controller.cron === "0 6 * * *") {
           const day = new Date(controller.scheduledTime).toISOString().slice(0, 10);
           await enqueue(rt.db, rt.queue, {

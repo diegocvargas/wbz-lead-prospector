@@ -45,12 +45,16 @@ describe("assistant eval set (mocked model)", () => {
 });
 
 describe("assistant tools", () => {
-  it("are all read-only by name, and nothing sends, approves or changes", () => {
+  it("only read or propose, and nothing sends, approves or changes", () => {
     expect(Object.keys(ASSISTANT_TOOLS).sort()).toEqual([
       "get_lead",
       "get_pipeline_counts",
       "list_drafts",
+      "propose_note",
+      "propose_regenerate_draft",
+      "propose_stage_change",
       "search_leads",
+      "summarize_conversation",
     ]);
   });
 

@@ -19,6 +19,87 @@ export const APP_JS = `(() => {
     }),
   );
 
+  // The assistant's answer appears as it is written. Without this the form posts and the page reloads.
+  document.querySelectorAll("form[data-stream]").forEach((f) =>
+    f.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (f.dataset.sent) return;
+      f.dataset.sent = "1";
+      const body = new FormData(f);
+      const button = f.querySelector("button");
+      const label = button.textContent;
+      button.disabled = true;
+      button.textContent = button.dataset.busy;
+      let list = f.parentElement.querySelector("ol.chat");
+      if (!list) {
+        list = document.createElement("ol");
+        list.className = "chat";
+        f.before(list);
+      }
+      const line = (cls, text) => {
+        const li = document.createElement("li");
+        li.className = cls;
+        const div = document.createElement("div");
+        div.className = "text";
+        div.textContent = text;
+        li.append(div);
+        list.append(li);
+        return div;
+      };
+      line("user", body.get("question"));
+      const answer = line("assistant", "…");
+      answer.setAttribute("aria-live", "polite");
+      answer.setAttribute("aria-busy", "true");
+      let text = "";
+      const fail = (message) => {
+        answer.textContent = message;
+        answer.className = "text flash error";
+        answer.setAttribute("aria-busy", "false");
+        delete f.dataset.sent;
+        button.disabled = false;
+        button.textContent = label;
+      };
+      try {
+        const res = await fetch(f.dataset.stream, { method: "POST", body });
+        if (!res.ok || !(res.headers.get("content-type") || "").startsWith("text/event-stream")) throw new Error();
+        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += value;
+          const events = buffer.split("\\n\\n");
+          buffer = events.pop();
+          for (const block of events) {
+            const name = (/^event: (.*)$/m.exec(block) || [])[1];
+            const data = JSON.parse((/^data: (.*)$/m.exec(block) || [])[1] || "{}");
+            if (name === "text") answer.textContent = text += data.delta;
+            if (name === "reset") { text = ""; answer.textContent = "…"; }
+            if (name === "failed") return fail(data.error);
+            if (name === "done") { window.location.href = data.url; return; }
+          }
+        }
+        throw new Error();
+      } catch {
+        fail("The connection was lost. The answer may be under Recent chats.");
+      }
+    }),
+  );
+
+  // Live parts: <div id="x" data-live="10"> is read again every 10 seconds while the tab is visible.
+  document.querySelectorAll("[data-live][id]").forEach((el) => {
+    const timer = setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const res = await fetch(window.location.href);
+        const html = new DOMParser().parseFromString(await res.text(), "text/html");
+        const fresh = res.ok && html.getElementById(el.id);
+        if (!fresh) return clearInterval(timer);
+        if (fresh.innerHTML !== el.innerHTML) el.replaceChildren(...fresh.childNodes);
+      } catch { /* offline: try again later */ }
+    }, el.dataset.live * 1000);
+  });
+
   // A form submits once: its buttons are disabled after the first submit (double-click guard).
   document.querySelectorAll('form[method="post"]').forEach((f) =>
     f.addEventListener("submit", (e) => {
@@ -56,7 +137,7 @@ export const APP_JS = `(() => {
   };
 
   // Shortcuts: "/" focuses search; "g" then a letter goes to a section, except on pages that use G themselves. Never while typing.
-  const GO = { t: "/", a: "/approvals", b: "/outbox", u: "/usage", c: "/campaigns", l: "/leads", i: "/imports", d: "/dedupe", j: "/jobs", o: "/suppressions", s: "/settings" };
+  const GO = { t: "/", a: "/approvals", b: "/outbox", u: "/usage", w: "/conversations", h: "/calls", c: "/campaigns", l: "/leads", i: "/imports", d: "/dedupe", j: "/jobs", o: "/suppressions", s: "/settings" };
   let pendingG = 0;
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && typing(document.activeElement)) return document.activeElement.blur();

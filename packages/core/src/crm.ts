@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Severity } from "./findings.ts";
 import { normalizeDomain } from "./normalize.ts";
+import type { Qualification } from "./qualification.ts";
 import type { LeadSource, Platform, Stage, SuppressionKind, Tier } from "./stages.ts";
 import { crmSuppressionHash, type SuppressionKey } from "./suppression.ts";
 
@@ -78,6 +79,8 @@ export interface CrmIdentifier {
 export async function crmIdentifiers(keys: SuppressionKey[]): Promise<CrmIdentifier[]> {
   const found = new Map<string, CrmIdentifier>();
   for (const { kind, value } of keys) {
+    // Meta's user id means nothing to the CRM.
+    if (kind === "whatsapp") continue;
     const item: CrmIdentifier = { type: kind === "cnpj" ? "tax_id" : kind, hash: await crmSuppressionHash(value) };
     found.set(`${item.type}:${item.hash}`, item);
   }
@@ -178,6 +181,7 @@ export interface CrmPushInput {
   contacts: { name: string; role: string | null; email: string | null; phoneE164: string | null }[];
   score: { fit: number; pay: number; priority: number; tier: Tier } | null;
   findings: { code: string; severity: Severity; text: string }[];
+  qualification?: Qualification | null;
   /** Company rows of field_sources, newest first. */
   sources: { field: string; value: string; source: LeadSource; collectedAt: Date }[];
   prospectorUrl: string | null;
@@ -216,6 +220,7 @@ function compact<T extends Record<string, unknown>>(o: T) {
  */
 export function buildCrmPush(input: CrmPushInput) {
   const c = input.company;
+  const q = input.qualification;
   const own = input.sources.filter((s) => s.source !== "google_places");
   const backed = (field: string, current: string | null) => {
     const values = own.filter((s) => s.field === field).map((s) => s.value);
@@ -275,6 +280,17 @@ export function buildCrmPush(input: CrmPushInput) {
       // This finding's own text quotes the Google rating, which is Places content.
       text: f.code === "no_website" ? "Não tem site próprio." : f.text.slice(0, 500),
     })),
+    ...compact({
+      qualification:
+        q &&
+        compact({
+          service_interest: q.serviceInterest,
+          budget_range: q.budgetRange,
+          timeline: q.timeline,
+          decision_maker: q.decisionMaker,
+          main_pain: q.mainPain?.slice(0, 500),
+        }),
+    }),
     stage: c.stage,
     field_sources: fieldSources,
     occurred_at: input.occurredAt.toISOString(),

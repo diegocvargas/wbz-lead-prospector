@@ -1,6 +1,16 @@
-import type { AppConfig } from "@wbz/core";
-import { Layout } from "./layout.tsx";
+import type { AppConfig, NotifyEvent } from "@wbz/core";
+import { type FlashMessage, Layout } from "./layout.tsx";
 import { PageHeader } from "./ui.tsx";
+
+const EVENT_LABEL: Record<NotifyEvent, string> = {
+  new_reply: "new replies",
+  qualified: "qualified leads",
+  call_booked: "booked calls",
+  call_changed: "moved or cancelled calls",
+  handoff: "handoffs",
+  waiting_message: "messages waiting for you",
+  problem: "problems",
+};
 
 /** Read-only. Secrets are shown only as set / missing, never as values. */
 export function SettingsPage(p: {
@@ -10,10 +20,13 @@ export function SettingsPage(p: {
   authMode: string;
   outbound: boolean;
   publicBaseUrl: string | null;
-  blockers: { drafting: string[]; sending: string[] };
+  blockers: Record<"drafting" | "sending" | "bot" | "booking" | "notifications", string[]>;
+  flash?: FlashMessage;
 }) {
+  const state = (items: string[]) => (items.length ? `off: ${items.join("; ")}` : "on");
+  const { notifications } = p.config;
   return (
-    <Layout title="Settings" active="/settings">
+    <Layout title="Settings" active="/settings" flash={p.flash}>
       <PageHeader title="Settings" />
       <p class="muted">
         Read-only. Tunables come from <code>packages/core/src/config.ts</code>, overridden by the{" "}
@@ -29,16 +42,38 @@ export function SettingsPage(p: {
             <dt>AUTH_MODE</dt>
             <dd>{p.authMode}</dd>
             <dt>OUTBOUND_ENABLED</dt>
-            <dd>{p.outbound ? "true (emails can leave)" : "false (kill switch: no email leaves)"}</dd>
+            <dd>
+              {p.outbound ? "true (messages can leave)" : "false (kill switch: no email or WhatsApp message leaves)"}
+            </dd>
             <dt>PUBLIC_BASE_URL</dt>
             <dd>{p.publicBaseUrl ?? "not set"}</dd>
             <dt>Drafting</dt>
-            <dd>{p.blockers.drafting.length ? `off: ${p.blockers.drafting.join("; ")}` : "on"}</dd>
+            <dd>{state(p.blockers.drafting)}</dd>
             <dt>Email sending</dt>
-            <dd>{p.blockers.sending.length ? `off: ${p.blockers.sending.join("; ")}` : "on"}</dd>
+            <dd>{state(p.blockers.sending)}</dd>
+            <dt>WhatsApp bot</dt>
+            <dd>{state(p.blockers.bot)}</dd>
+            <dt>Booking</dt>
+            <dd>{state(p.blockers.booking)}</dd>
           </dl>
         </section>
         <section class="card">
+          <h2>Notifications</h2>
+          <dl>
+            <dt>Channel</dt>
+            <dd>{notifications.channel}</dd>
+            <dt>State</dt>
+            <dd>{state(p.blockers.notifications)}</dd>
+            <dt>You hear about</dt>
+            <dd>{notifications.events.map((e) => EVENT_LABEL[e]).join(", ") || "nothing"}</dd>
+          </dl>
+          <form method="post" action="/settings/test-notification">
+            <button type="submit" class="secondary" disabled={p.blockers.notifications.length > 0} data-busy="Sending…">
+              Send a test
+            </button>
+          </form>
+        </section>
+        <section class="card wide">
           <h2>Secrets</h2>
           <table>
             <tbody>

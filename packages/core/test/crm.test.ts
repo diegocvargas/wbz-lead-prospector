@@ -67,6 +67,22 @@ describe("buildCrmPush", () => {
     });
   });
 
+  it("sends what the WhatsApp bot learned, without the blanks", () => {
+    const q = {
+      mainPain: "x".repeat(600),
+      serviceInterest: "website" as const,
+      timeline: null,
+      decisionMaker: false,
+      budgetRange: null,
+    };
+    expect(buildCrmPush(input({}, { qualification: q })).qualification).toEqual({
+      service_interest: "website",
+      decision_maker: false,
+      main_pain: "x".repeat(500),
+    });
+    expect(buildCrmPush(input())).not.toHaveProperty("qualification");
+  });
+
   it("leaves out a phone and a website that only Google told us (ADR-0004)", () => {
     const p = buildCrmPush(
       input(

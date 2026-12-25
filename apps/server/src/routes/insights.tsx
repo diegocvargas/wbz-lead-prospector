@@ -1,8 +1,10 @@
 import { companies, type Db } from "@wbz/db";
 import { inArray } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
+import { streamSSE } from "hono/streaming";
 import { z } from "zod";
-import { ask, deleteChat, getChat, listChats } from "../services/assistant.ts";
+import { logError } from "../lib/log.ts";
+import { ask, decideProposal, deleteChat, getChat, listChats } from "../services/assistant.ts";
 import { llmSpentToday } from "../services/llm.ts";
 import type { Runtime } from "../services/runtime.ts";
 import { todayData } from "../services/today.ts";
@@ -25,14 +27,20 @@ export function insightRoutes(app: App) {
   app.get("/usage", async (c) => {
     const { rt, db } = c.var;
     const cfg = rt.settings.config.llm;
-    const [report, assistant] = await Promise.all([
-      usageReport(db, rt.now()),
-      llmSpentToday(db, rt.now(), "assistant"),
+    const now = rt.now();
+    const [report, today, assistant, agent] = await Promise.all([
+      usageReport(db, now),
+      llmSpentToday(db, now),
+      llmSpentToday(db, now, "assistant"),
+      llmSpentToday(db, now, "whatsapp"),
     ]);
     return c.html(
       <UsagePage
         report={report}
+        today={today}
         dailyBudgetUsd={cfg.dailyBudgetUsd}
+        agent={{ used: agent, cap: cfg.agentDailyBudgetUsd }}
+        whatsappMessageUsd={rt.settings.config.whatsapp.messageCostUsd}
         assistant={{ used: assistant, cap: cfg.assistantDailyBudgetUsd }}
       />,
     );
@@ -74,6 +82,46 @@ export function insightRoutes(app: App) {
     const r = await ask(c.var.rt, { question, chatId, leadId });
     if (r.ok) return c.redirect(`/assistant?chat=${r.chatId}`, 303);
     return c.html(await assistantPage(c.var.rt, r.chatId, { question, flash: { kind: "error", text: r.error } }), 409);
+  });
+
+  /** The same question, answered as server-sent events. app.js uses it; without scripts the form posts above. */
+  app.post("/assistant/stream", async (c) => {
+    const form = questionForm.safeParse(await c.req.parseBody());
+    if (!form.success) throw new HTTPException(400, { message: "Write a question of up to 2,000 characters." });
+    const { question, chatId = null, leadId = null } = form.data;
+    const { rt } = c.var;
+    let settle = () => {};
+    c.set("streaming", new Promise<void>((resolve) => (settle = resolve)));
+    return streamSSE(c, async (stream) => {
+      // Written one after the other, so the pieces arrive in order.
+      let last: Promise<unknown> = Promise.resolve();
+      const send = (event: string, data: unknown) => {
+        last = last.then(() => stream.writeSSE({ event, data: JSON.stringify(data) })).catch(() => {});
+      };
+      try {
+        const r = await ask(rt, { question, chatId, leadId }, (delta) =>
+          delta === null ? send("reset", {}) : send("text", { delta }),
+        );
+        send(r.ok ? "done" : "failed", r.ok ? { url: `/assistant?chat=${r.chatId}` } : { error: r.error });
+      } catch (err) {
+        logError(err, { route: "assistant/stream" });
+        send("failed", { error: "Something went wrong. It has been logged." });
+      } finally {
+        await last;
+        settle();
+      }
+    });
+  });
+
+  app.post("/assistant/messages/:id/proposals/:index", async (c) => {
+    const id = idParam(c.req.param("id"));
+    const form = z
+      .object({ index: z.coerce.number().int().min(0).max(9), action: z.enum(["confirm", "dismiss"]) })
+      .safeParse({ index: c.req.param("index"), action: (await c.req.parseBody()).action });
+    if (!form.success) throw new HTTPException(400, { message: "Invalid action" });
+    const r = await decideProposal(c.var.rt, id, form.data.index, form.data.action === "confirm");
+    if (!r.ok) throw new HTTPException(r.status, { message: r.error });
+    return c.redirect(`/assistant?chat=${r.chatId}`, 303);
   });
 
   app.post("/assistant/:id/delete", async (c) => {

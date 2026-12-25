@@ -8,7 +8,8 @@
     "dev:worker": "wrangler dev",
     "deploy": "wrangler deploy",
     "seed": "tsx src/seed.ts",
-    "eval:assistant": "tsx evals/run-assistant.ts"
+    "eval:assistant": "tsx evals/run-assistant.ts",
+    "calendar:auth": "tsx src/calendar-auth.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",

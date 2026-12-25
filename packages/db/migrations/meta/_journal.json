@@ -43,6 +43,13 @@
       "when": 1798175868572,
       "tag": "0005_crm_connection",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798187362009,
+      "tag": "0006_m4_whatsapp_booking",
+      "breakpoints": true
     }
   ]
 }

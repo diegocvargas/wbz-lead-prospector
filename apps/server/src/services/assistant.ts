@@ -1,33 +1,74 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { CHANNELS, DRAFT_STATUSES, normalizeText, PLATFORMS, STAGES, TIERS } from "@wbz/core";
-import { assistantChats, assistantMessages, companies, type DbOrTx, drafts, stageEvents } from "@wbz/db";
+import {
+  type AssistantProposal,
+  CHANNELS,
+  DRAFT_STATUSES,
+  maskContacts,
+  normalizeText,
+  PLATFORMS,
+  STAGES,
+  TIERS,
+} from "@wbz/core";
+import {
+  assistantChats,
+  assistantMessages,
+  calls,
+  companies,
+  type DbOrTx,
+  drafts,
+  qualifications,
+  stageEvents,
+} from "@wbz/db";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { latestAudit } from "./audit.ts";
-import { getGroup, listLeads } from "./leads.ts";
+import { logAction } from "./audit-log.ts";
+import { leadConversations, transcript } from "./conversations.ts";
+import { type ActionResult, regenerateDraft } from "./drafts.ts";
+import { addNote, changeStage, getGroup, listLeads } from "./leads.ts";
 import { asData, callClaude, LlmBudgetError, LlmOffError, textOf } from "./llm.ts";
 import type { Runtime } from "./runtime.ts";
 import { latestScore } from "./scoring.ts";
 
 /**
- * Read-only assistant (docs/assistant.md, step 1). The model picks from typed
- * tools; there is no tool that writes, and no free-form query. Emails and
+ * Dashboard assistant (docs/assistant.md, step 2). The model picks from typed
+ * tools; there is no free-form query, and no tool that writes: the propose_*
+ * ones only return a proposal, which the operator confirms with a button. Emails and
  * phones are never in a result, so they never reach the model.
  */
 
 const ROWS = 50;
+const TRANSCRIPT_ROWS = 60;
 
 interface Tool {
   description: string;
   schema: z.ZodObject;
   /** Returns the data plus the leads it is about. */
-  run: (db: DbOrTx, input: never) => Promise<{ data: unknown; leads: string[] }>;
+  run: (db: DbOrTx, input: never) => Promise<ToolOutput>;
+}
+interface ToolOutput {
+  data: unknown;
+  leads: string[];
+  proposal?: AssistantProposal;
 }
 const tool = <S extends z.ZodObject>(
   description: string,
   schema: S,
-  run: (db: DbOrTx, input: z.infer<S>) => Promise<{ data: unknown; leads: string[] }>,
+  run: (db: DbOrTx, input: z.infer<S>) => Promise<ToolOutput>,
 ): Tool => ({ description, schema, run: run as Tool["run"] });
+
+const PROPOSED =
+  "Shown to the operator as a button. Nothing changes until they press it: say so, don't say it is done.";
+/** An opt-out is permanent, so it is never one click away in a chat. */
+const PROPOSABLE_STAGES = STAGES.filter((s) => s !== "opted_out");
+
+async function leadOf(db: DbOrTx, id: string) {
+  const [c] = await db
+    .select({ id: companies.id, name: companies.name, stage: companies.stage })
+    .from(companies)
+    .where(eq(companies.id, id));
+  return c;
+}
 
 export const ASSISTANT_TOOLS: Record<string, Tool> = {
   search_leads: tool(
@@ -115,6 +156,7 @@ export const ASSISTANT_TOOLS: Record<string, Tool> = {
             best_offer: score.bestOffer,
           },
           drafts: written.map((d) => ({
+            id: d.id,
             channel: d.channel,
             version: d.variant,
             status: d.status,
@@ -146,6 +188,7 @@ export const ASSISTANT_TOOLS: Record<string, Tool> = {
       const [rows, total] = await Promise.all([
         db
           .select({
+            id: drafts.id,
             leadId: drafts.companyId,
             lead: companies.name,
             tier: companies.tier,
@@ -205,10 +248,101 @@ export const ASSISTANT_TOOLS: Record<string, Tool> = {
       };
     },
   ),
+  summarize_conversation: tool(
+    `The WhatsApp conversation with a lead (its last ${TRANSCRIPT_ROWS} messages), what the bot learned and the booked calls, for you to summarize. Phones and emails are hidden.`,
+    z.object({ lead_id: z.uuid() }),
+    async (db, { lead_id }) => {
+      const lead = await leadOf(db, lead_id);
+      if (!lead) return { data: { error: "No lead with this id" }, leads: [] };
+      const [threads, [q], booked] = await Promise.all([
+        leadConversations(db, lead_id),
+        db.select().from(qualifications).where(eq(qualifications.companyId, lead_id)),
+        db.select().from(calls).where(eq(calls.companyId, lead_id)).orderBy(desc(calls.startsAt)).limit(5),
+      ]);
+      const thread = threads[0];
+      if (!thread) return { data: { lead: lead.name, note: "No WhatsApp conversation yet" }, leads: [lead_id] };
+      const rows = await transcript(db, thread.id, TRANSCRIPT_ROWS);
+      return {
+        data: {
+          lead: lead.name,
+          answered_by: thread.mode === "bot" ? "bot" : "operator",
+          handoff_reason: thread.handoffReason,
+          learned: q && {
+            main_pain: q.mainPain && maskContacts(q.mainPain),
+            service: q.serviceInterest,
+            timeline: q.timeline,
+            decision_maker: q.decisionMaker,
+            budget: q.budgetRange,
+          },
+          calls: booked.map((c) => ({ at: c.startsAt, status: c.status })),
+          messages: rows.map((m) => ({ at: m.createdAt, from: m.author, text: maskContacts(m.text) })),
+        },
+        leads: [lead_id],
+      };
+    },
+  ),
+  propose_stage_change: tool(
+    "Suggest moving a lead to another stage. The operator sees a button and decides.",
+    z.object({ lead_id: z.uuid(), stage: z.enum(PROPOSABLE_STAGES), note: z.string().trim().max(500).optional() }),
+    async (db, { lead_id, stage, note }) => {
+      const lead = await leadOf(db, lead_id);
+      if (!lead) return { data: { error: "No lead with this id" }, leads: [] };
+      if (lead.stage === "opted_out" || lead.stage === stage) {
+        return { data: { error: `The lead is at "${lead.stage}", so this can't be proposed` }, leads: [lead_id] };
+      }
+      return {
+        data: { proposed: PROPOSED },
+        leads: [lead_id],
+        proposal: { kind: "stage", leadId: lead_id, leadName: lead.name, stage, note: note || null, status: "open" },
+      };
+    },
+  ),
+  propose_note: tool(
+    "Suggest a note for a lead's timeline. The operator sees a button and decides.",
+    z.object({ lead_id: z.uuid(), note: z.string().trim().min(1).max(500) }),
+    async (db, { lead_id, note }) => {
+      const lead = await leadOf(db, lead_id);
+      if (!lead) return { data: { error: "No lead with this id" }, leads: [] };
+      return {
+        data: { proposed: PROPOSED },
+        leads: [lead_id],
+        proposal: { kind: "note", leadId: lead_id, leadName: lead.name, note, status: "open" },
+      };
+    },
+  ),
+  propose_regenerate_draft: tool(
+    "Suggest rewriting a pending draft (both versions) with a note for the writer. Take the draft id from list_drafts or get_lead.",
+    z.object({ draft_id: z.uuid(), note: z.string().trim().min(3).max(500) }),
+    async (db, { draft_id, note }) => {
+      const [d] = await db
+        .select({ status: drafts.status, leadId: drafts.companyId, leadName: companies.name })
+        .from(drafts)
+        .innerJoin(companies, eq(companies.id, drafts.companyId))
+        .where(eq(drafts.id, draft_id));
+      if (!d) return { data: { error: "No draft with this id" }, leads: [] };
+      if (d.status !== "pending") return { data: { error: `This draft is already ${d.status}` }, leads: [d.leadId] };
+      return {
+        data: { proposed: PROPOSED },
+        leads: [d.leadId],
+        proposal: {
+          kind: "regenerate",
+          leadId: d.leadId,
+          leadName: d.leadName,
+          draftId: draft_id,
+          note,
+          status: "open",
+        },
+      };
+    },
+  ),
 };
 
 /** Validate and run one tool call. Problems go back to the model as an error result. */
-export async function runTool(db: DbOrTx, name: string, input: unknown) {
+export async function runTool(
+  db: DbOrTx,
+  name: string,
+  input: unknown,
+): Promise<{ content: string; isError: boolean; leads: string[]; proposal?: AssistantProposal }> {
   const t = Object.hasOwn(ASSISTANT_TOOLS, name) ? ASSISTANT_TOOLS[name] : undefined;
   if (!t) return { content: `Unknown tool ${name}`, isError: true, leads: [] };
   const parsed = t.schema.strict().safeParse(input);
@@ -219,8 +353,8 @@ export async function runTool(db: DbOrTx, name: string, input: unknown) {
       leads: [],
     };
   }
-  const { data, leads } = await t.run(db, parsed.data as never);
-  return { content: asData(name, data), isError: false, leads };
+  const { data, leads, proposal } = await t.run(db, parsed.data as never);
+  return { content: asData(name, data), isError: false, leads, ...(proposal ? { proposal } : {}) };
 }
 
 const TOOL_DEFS: Anthropic.Tool[] = Object.entries(ASSISTANT_TOOLS).map(([name, t]) => {
@@ -234,6 +368,8 @@ export type AskResult = { ok: true; chatId: string } | { ok: false; error: strin
 export async function ask(
   rt: Runtime,
   input: { question: string; chatId: string | null; leadId: string | null },
+  /** Receives the answer as it is written. `null` = what came so far was not the answer; start over. */
+  onText?: (delta: string | null) => void,
 ): Promise<AskResult> {
   const { config } = rt.settings;
   let history: { role: "user" | "assistant"; text: string }[] = [];
@@ -254,6 +390,7 @@ export async function ask(
 
   const leads = new Set<string>(input.leadId ? [input.leadId] : []);
   const used: string[] = [];
+  const proposals: AssistantProposal[] = [];
   let answer = "";
   try {
     for (let round = 0; ; round++) {
@@ -269,18 +406,22 @@ export async function ask(
           output_config: { effort: "low" },
           messages,
         },
+        undefined,
+        onText,
       );
       const calls = msg.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
       if (msg.stop_reason !== "tool_use" || !calls.length) {
         answer = msg.stop_reason === "end_turn" ? textOf(msg) : "";
         break;
       }
+      onText?.(null);
       messages.push({ role: "assistant", content: msg.content });
       const results: Anthropic.ToolResultBlockParam[] = [];
       for (const c of calls) {
         const r = await runTool(rt.db, c.name, c.input);
         used.push(c.name);
         for (const id of r.leads) leads.add(id);
+        if (r.proposal && proposals.length < 10) proposals.push(r.proposal);
         results.push({ type: "tool_result", tool_use_id: c.id, content: r.content, is_error: r.isError });
       }
       messages.push({ role: "user", content: results });
@@ -318,6 +459,7 @@ export async function ask(
         text: answer,
         leadIds: [...leads],
         tools: used,
+        proposals,
         createdAt: new Date(now.getTime() + 1),
       },
     ]);
@@ -342,4 +484,52 @@ export const listChats = (db: DbOrTx) =>
 
 export async function deleteChat(db: DbOrTx, id: string) {
   await db.delete(assistantChats).where(eq(assistantChats.id, id));
+}
+
+/**
+ * The operator's answer to a proposal. Confirming runs the same service as the
+ * matching button elsewhere. It is claimed first, so a double click acts once.
+ */
+export async function decideProposal(
+  rt: Runtime,
+  messageId: string,
+  index: number,
+  confirm: boolean,
+): Promise<ActionResult & { chatId?: string }> {
+  const setStatus = (from: AssistantProposal["status"], to: AssistantProposal["status"]) =>
+    rt.db.transaction(async (tx) => {
+      const [m] = await tx.select().from(assistantMessages).where(eq(assistantMessages.id, messageId)).for("update");
+      const p = m?.proposals[index];
+      if (!m || p?.status !== from) return null;
+      const proposals = m.proposals.map((x, i) => (i === index ? { ...x, status: to } : x));
+      await tx.update(assistantMessages).set({ proposals }).where(eq(assistantMessages.id, messageId));
+      if (to === "done") {
+        await logAction(tx, "assistant.confirm", { type: "lead", id: p.leadId }, { kind: p.kind });
+      }
+      return { proposal: p, chatId: m.chatId };
+    });
+  const claimed = await setStatus("open", confirm ? "done" : "dismissed");
+  if (!claimed) return { ok: false, status: 409, error: "This suggestion was already decided." };
+  if (!confirm) return { ok: true, chatId: claimed.chatId };
+  let result: ActionResult;
+  try {
+    result = await carryOut(rt, claimed.proposal);
+  } catch (err) {
+    await setStatus("done", "open");
+    throw err;
+  }
+  if (!result.ok) {
+    await setStatus("done", "open");
+    return result;
+  }
+  return { ok: true, chatId: claimed.chatId };
+}
+
+async function carryOut(rt: Runtime, p: AssistantProposal): Promise<ActionResult> {
+  const gone: ActionResult = { ok: false, status: 404, error: "The lead no longer exists." };
+  if (p.kind === "regenerate") return regenerateDraft(rt, p.draftId, p.note);
+  if (p.kind === "note") return (await addNote(rt.db, p.leadId, p.note)) ? { ok: true } : gone;
+  const moved = await changeStage(rt.db, p.leadId, p.stage, p.note, rt.settings.env.SUPPRESSION_SECRET);
+  if (moved === "opted_out") return { ok: false, status: 409, error: "This lead opted out. An opt-out is permanent." };
+  return moved ? { ok: true } : gone;
 }

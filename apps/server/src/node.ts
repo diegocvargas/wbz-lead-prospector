@@ -8,6 +8,7 @@ import { loadSettings } from "./lib/env.ts";
 import { logError } from "./lib/log.ts";
 import { loadPrompts } from "./lib/prompts-node.ts";
 import { nodeResolver } from "./lib/safe-fetch.ts";
+import { callsTick } from "./services/calls.ts";
 import { crmTick } from "./services/crm.ts";
 import { JOB_HANDLERS } from "./services/handlers.ts";
 import { enqueue, sweepJobs } from "./services/jobs.ts";
@@ -47,6 +48,7 @@ const tick = async () => {
   try {
     await sweepJobs(rt);
     await crmTick(rt);
+    await callsTick(rt);
     const day = new Date().toISOString().slice(0, 10);
     await enqueue(db, queue, {
       kind: "prune_expired",

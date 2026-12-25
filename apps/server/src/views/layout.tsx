@@ -24,6 +24,13 @@ const NAV: { group: string; items: [href: string, label: string][] }[] = [
     ],
   },
   {
+    group: "Inbound",
+    items: [
+      ["/conversations", "Conversations"],
+      ["/calls", "Calls"],
+    ],
+  },
+  {
     group: "Insights",
     items: [
       ["/usage", "Usage and costs"],
@@ -97,6 +104,9 @@ export function Flash(props: { kind: "ok" | "error"; children: Child }) {
 
 export const fmtDate = (d: Date | string | null | undefined) =>
   d ? new Date(d).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }) : "";
+
+export const fmtTime = (d: Date) =>
+  d.toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" });
 
 export const fmtNumber = (n: number | null | undefined, digits = 0) =>
   n == null ? "" : n.toLocaleString("pt-BR", { maximumFractionDigits: digits, minimumFractionDigits: digits });

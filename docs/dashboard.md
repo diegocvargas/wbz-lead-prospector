@@ -33,12 +33,12 @@ Stack decision: [ADR-0001](decisions/0001-server-rendered-dashboard.md) (server-
 | **Approval queue** | One draft at a time with lead context. `A` approve, `E` edit, `R` reject with reason, `G` regenerate with note, `J`/`K` next/previous | M3 ✅ |
 | **Outbox** | Approved emails with status and daily count against the limit; DMs and LinkedIn notes to copy and send by hand; mark replied, bounced or opted out | M3 ✅ |
 | **Usage and costs** | LLM tokens and cost per call, campaign, and day, plus budget caps and how much is left | M3 ✅ |
-| **Today** (home) | New A-tier leads, drafts waiting, replies, today's calls. Same data as the 8:00 digest | M3 ✅ (calls in M4, digest in M5) |
+| **Today** (home) | New A-tier leads, drafts waiting, replies, today's calls. Same data as the 8:00 digest | M3 ✅, calls and waiting conversations M4 ✅ (digest in M5) |
 | **CRM** | Connection status and test, sync now, leads that are stuck (possible duplicate, refused, unreachable). A card on the lead page sends the lead and shows its deal | ✅ |
-| **Conversations** | WhatsApp inbox: transcript, bot active or paused, handoff reason, take over or resume the bot, 24h window countdown | M4 |
-| Lead page: Qualification | Budget, timeline, decision maker, pain, interest, booked call | M4 |
-| **Calls** | Upcoming and past calls, reschedule link, outcome (proposal, won, lost) | M4 |
-| Notifications settings | Telegram or email, which events | M4 |
+| **Conversations** | WhatsApp inbox: transcript, bot active or paused, handoff reason, take over or resume the bot, 24h window countdown | M4 ✅ |
+| Lead page: Qualification | Budget, timeline, decision maker, pain, interest, booked call | M4 ✅ |
+| **Calls** | Upcoming and past calls, reschedule link, outcome (proposal, won, lost) | M4 ✅ |
+| Notifications settings | Telegram or email, which events | M4 ✅ (shown in Settings, set in `APP_CONFIG`) |
 | Instagram and CNPJ import | Add handles, choose CNAE codes and municipalities, see import runs | M5 |
 | Lead page: Follow-ups | Sequence state, next send date, stop reason | M5 |
 | **Metrics** | Reply rate by niche, channel and variant; cost per qualified lead; calls per week; funnel by stage | M5 |

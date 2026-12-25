@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { SERVICE_INTERESTS } from "./qualification.ts";
 import { scoringConfigSchema } from "./scoring-config.ts";
-import { STAGES, TIERS } from "./stages.ts";
+import { BOOKING_PROVIDERS, NOTIFY_EVENTS, STAGES, TIERS } from "./stages.ts";
 
 /**
  * Tunables that are not secrets. Everything has a sane default so the app
@@ -59,8 +60,10 @@ export const appConfigSchema = z.object({
           "claude-sonnet-5-5": { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
           "claude-sonnet-5-6": { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
         }),
-      /** All Claude calls of one São Paulo day. Checked before each call. */
+      /** All Claude calls of one São Paulo day except the WhatsApp agent's. Checked before each call. */
       dailyBudgetUsd: z.number().nonnegative().default(3),
+      /** The WhatsApp agent has its own cap, so a big campaign never cuts off a live conversation. */
+      agentDailyBudgetUsd: z.number().nonnegative().default(2),
       /** The assistant's share of the daily budget. */
       assistantDailyBudgetUsd: z.number().nonnegative().default(1),
       /** Default Claude cap for a new campaign. */
@@ -105,6 +108,82 @@ export const appConfigSchema = z.object({
     .object({
       maxToolRounds: z.number().int().min(1).max(12).default(6),
       retentionDays: z.number().int().positive().default(90),
+    })
+    .prefault({}),
+  whatsapp: z
+    .object({
+      graphVersion: z
+        .string()
+        .regex(/^v\d+\.\d+$/)
+        .default("v26.0"),
+      /** People send several short messages in a row; the bot waits this long and answers them together. */
+      replyDelaySeconds: z.number().int().min(0).max(60).default(6),
+      /** The bot never answers a message older than this (an outage, a late webhook). The operator is told instead. */
+      maxReplyAgeMinutes: z.number().int().positive().default(120),
+      /** More bot messages than this to one person in a day hands the conversation to the operator. */
+      maxBotMessagesPerDay: z.number().int().positive().default(40),
+      maxToolRounds: z.number().int().min(1).max(12).default(6),
+      historyMessages: z.number().int().min(2).max(100).default(30),
+      /** Conversations with no message for this long are deleted (LGPD). */
+      retentionDays: z.number().int().positive().default(180),
+      timeoutMs: z.number().int().positive().default(15_000),
+      /** Meta's list price per message in USD, for the spend display. Brazil, since 2026-10-01. */
+      messageCostUsd: z.number().nonnegative().default(0.0068),
+      /** Fixed texts. {operator} is replaced by brand.operatorName. */
+      optOutReply: z.string().min(1).default("Tudo bem, obrigado por avisar! Não vou mais te enviar mensagens."),
+      handoffReply: z
+        .string()
+        .min(1)
+        .default("Obrigado pela mensagem! {operator} vai te responder pessoalmente, normalmente no mesmo dia útil."),
+      /**
+       * Approved utility template for call reminders outside the 24h window. Its body has two variables,
+       * the time and the meeting link, and its first button is a quick reply ("Remarcar"). Null = no reminder outside the window.
+       */
+      reminderTemplate: z
+        .object({ name: z.string().regex(/^[a-z0-9_]+$/), language: z.string().default("pt_BR") })
+        .nullable()
+        .default(null),
+    })
+    .prefault({}),
+  booking: z
+    .object({
+      /** Null = the bot offers no times and hands scheduling to the operator. */
+      provider: z.enum(BOOKING_PROVIDERS).nullable().default(null),
+      googleCalendarId: z.string().min(1).default("primary"),
+      calEventTypeId: z.number().int().positive().nullable().default(null),
+      durationMinutes: z.number().int().min(5).max(240).default(20),
+      stepMinutes: z.number().int().min(5).max(240).default(30),
+      bufferMinutes: z.number().int().min(0).max(120).default(10),
+      /** 0 = Sunday. */
+      weekdays: z.array(z.number().int().min(0).max(6)).default([1, 2, 3, 4, 5]),
+      startHour: z.number().int().min(0).max(23).default(9),
+      endHour: z.number().int().min(1).max(24).default(18),
+      minNoticeHours: z.number().min(0).default(3),
+      horizonDays: z.number().int().min(1).max(60).default(10),
+      reminderHours: z.array(z.number().positive()).default([24, 1]),
+      /** How often upcoming calls are compared with the calendar, to notice one moved or cancelled there. */
+      syncMinutes: z.number().int().positive().default(15),
+      timeoutMs: z.number().int().positive().default(15_000),
+    })
+    .prefault({}),
+  /** Real cases only. The bot can send these and nothing else. */
+  portfolio: z
+    .array(
+      z.object({
+        service: z.enum(SERVICE_INTERESTS),
+        title: z.string().min(1).max(120),
+        description: z.string().max(400).default(""),
+        url: z.url({ protocol: /^https$/ }),
+      }),
+    )
+    .default([]),
+  notifications: z
+    .object({
+      /** telegram needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID; email needs SMTP_URL and `email`. */
+      channel: z.enum(["telegram", "email", "none"]).default("none"),
+      email: z.email().nullable().default(null),
+      events: z.array(z.enum(NOTIFY_EVENTS)).default([...NOTIFY_EVENTS]),
+      timeoutMs: z.number().int().positive().default(10_000),
     })
     .prefault({}),
   /** Connection to the CRM (wbzcrm). Off until CRM_BASE_URL and CRM_API_TOKEN are set. */

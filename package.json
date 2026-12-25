@@ -19,7 +19,8 @@
     "test:unit": "vitest run packages",
     "db:up": "docker compose up -d --wait postgres",
     "db:migrate:test": "pnpm --filter @wbz/db migrate:test",
-    "eval:assistant": "pnpm --filter @wbz/server eval:assistant"
+    "eval:assistant": "pnpm --filter @wbz/server eval:assistant",
+    "calendar:auth": "pnpm --filter @wbz/server calendar:auth"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.15",
