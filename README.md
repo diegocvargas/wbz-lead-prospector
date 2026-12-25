@@ -139,8 +139,8 @@ What happens then:
 
 - **Leads go to the CRM** when they reach `replied` or later (`crm.autoPushStages`), within a minute, and again whenever they change. **Send to the CRM** on the lead page sends an earlier one. Branches are not sent; their main lead is.
 - **Deals come back**: moving a deal in the CRM moves the lead here. From the proposal on, the CRM decides the stage.
-- **Opt-outs go both ways.** Every `crm.pullMinutes` (10) the app also reads the CRM's opt-out list and deals, so a lost webhook is caught, and clients added by hand in the CRM are never prospected after they opt out.
-- **Anonymizing a client in the CRM deletes the lead here** and keeps it on the opt-out list.
+- **Opt-outs go both ways.** Every `crm.pullMinutes` (10) the app also reads the CRM's opt-out list and deals, so a lost webhook is caught, and clients added by hand in the CRM are never prospected after they opt out. Opt-outs recorded here are sent as hashes, which blocks those clients there too.
+- **Anonymizing a client in the CRM deletes the lead here** and keeps it on the opt-out list, by webhook or at the next reading.
 - A phone or website that only Google gave us is not sent (Google's terms, ADR-0004). Neither is the written reason of the score.
 - `/crm` lists what is stuck: possible duplicates to sort out in the CRM, refused leads and failed calls.
 

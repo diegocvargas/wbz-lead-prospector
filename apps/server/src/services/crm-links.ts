@@ -1,3 +1,4 @@
+import { crmIdentifiers, type SuppressionKey } from "@wbz/core";
 import { type companies, crmLinks, type DbOrTx } from "@wbz/db";
 import { asc, eq, sql } from "drizzle-orm";
 import { enqueue } from "./jobs.ts";
@@ -51,6 +52,28 @@ export async function queueCrmOptOuts(tx: DbOrTx, externalRefs: string[]): Promi
     ids.push(job.id);
   }
   return ids;
+}
+
+/** The CRM takes at most this many in one request. */
+const IDENTIFIERS_PER_JOB = 100;
+
+/**
+ * Tell the CRM about an opt-out by its values, so clients added there by hand
+ * are blocked too. Only for opt-outs recorded here: one that came from the CRM
+ * is already known there, and sent back with a later time it could block a
+ * client who has since returned. The hashes leave the job once they are sent.
+ */
+export async function queueCrmSuppressions(tx: DbOrTx, keys: SuppressionKey[]): Promise<void> {
+  const identifiers = await crmIdentifiers(keys);
+  const optedOutAt = new Date().toISOString();
+  for (let i = 0; i < identifiers.length; i += IDENTIFIERS_PER_JOB) {
+    await enqueue(tx, null, {
+      kind: "crm_opt_out",
+      key: `crm_suppress:${crypto.randomUUID()}`,
+      payload: { optedOutAt, identifiers: identifiers.slice(i, i + IDENTIFIERS_PER_JOB) },
+      maxAttempts: MAX_ATTEMPTS,
+    });
+  }
 }
 
 export const optOutKey = (externalRef: string) => `crm_opt_out:${externalRef}`;

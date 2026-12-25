@@ -20,7 +20,7 @@ import { crmTick, pullCrm, runCrmPush, sendToCrm, sweepCrm } from "../src/servic
 import { JOB_HANDLERS } from "../src/services/handlers.ts";
 import { runImport } from "../src/services/import.ts";
 import { runJob, sweepJobs } from "../src/services/jobs.ts";
-import { changeStage, deleteLead, mergeCandidate } from "../src/services/leads.ts";
+import { addSuppression, changeStage, deleteLead, mergeCandidate } from "../src/services/leads.ts";
 import { checkContactable, optOutByToken } from "../src/services/suppression.ts";
 import { type Call, drain, fakeHttp, json, makeRuntime, testIo } from "./fakes.ts";
 import { countRows, deps, SECRET, useTestDb } from "./helpers.ts";
@@ -64,6 +64,7 @@ function fakeCrm() {
     optOut: (_: Call): Response => json(lead({ opted_out: true })),
     suppressions: [] as { type: string; hash: string; created_at: string }[],
     deals: [] as Record<string, unknown>[],
+    anonymized: [] as { external_ref: string; anonymized_at: string }[],
     down: false,
   };
   const { http, calls } = fakeHttp([
@@ -75,6 +76,8 @@ function fakeCrm() {
         if (c.url.endsWith("/opt-out")) return crm.optOut(c);
         if (c.method === "PUT") return crm.put(c);
         if (c.url.includes("/suppressions?")) return json({ data: crm.suppressions, next_cursor: null });
+        if (c.url.endsWith("/suppressions")) return json({ accepted: 1, clients_opted_out: 0, contacts_removed: 0 });
+        if (c.url.includes("/anonymizations?")) return json({ data: crm.anonymized, next_cursor: null });
         if (c.url.includes("/deals?")) return json({ data: crm.deals, next_cursor: null });
         if (c.url.endsWith("/token")) {
           return json({ name: "P", abilities: ["leads:read"], expires_at: null, company: { name: "Webcraftz" } });
@@ -386,6 +389,78 @@ describe("opt-outs to the CRM", () => {
   });
 });
 
+describe("opt-outs sent as hashes", () => {
+  const sent = (calls: Call[]) =>
+    calls.filter((c) => c.url.endsWith("/suppressions")).map((c) => JSON.parse(c.body as string));
+
+  it("sends every value of a lead the CRM never had, then forgets the hashes", async () => {
+    const s = setup();
+    const id = await addLead({}, "scored");
+    await changeStage(db, id, "opted_out", null, SECRET);
+    s.crm.down = true;
+    await sweepJobs(s.rt);
+    const [first] = s.queue.take();
+    expect(await runJob(s.rt, first?.jobId as string, JOB_HANDLERS)).toBe("failed");
+    s.crm.down = false;
+    s.calls.length = 0;
+    await db.update(jobs).set({ runAfter: new Date(0) });
+    await sweepJobs(s.rt);
+    await drain(s.rt, s.queue);
+    const [body, ...rest] = sent(s.calls);
+    expect(rest).toHaveLength(0);
+    expect(Math.abs(Date.parse(body.opted_out_at) - Date.now())).toBeLessThan(60_000);
+    expect(body.identifiers).toHaveLength(3);
+    expect(body.identifiers).toEqual(
+      expect.arrayContaining([
+        { type: "email", hash: sha("contato@sorriso.test") },
+        { type: "phone", hash: sha("+5554999990000") },
+        { type: "domain", hash: sha("sorriso.test") },
+      ]),
+    );
+    expect((await db.select().from(jobs))[0]).toMatchObject({ status: "succeeded", payload: {} });
+  });
+
+  it("sends opt-outs added by hand and those of deleted leads", async () => {
+    const s = setup();
+    await addSuppression(db, { kind: "cnpj", value: "11.222.333/0001-81", reason: "asked" }, SECRET);
+    const id = await addLead({ website: "", phone: "" }, "scored");
+    await deleteLead(db, id, { suppress: true, secret: SECRET });
+    await sweepJobs(s.rt);
+    await drain(s.rt, s.queue);
+    expect(sent(s.calls).flatMap((b) => b.identifiers)).toEqual(
+      expect.arrayContaining([
+        { type: "tax_id", hash: sha("11222333000181") },
+        { type: "email", hash: sha("contato@sorriso.test") },
+      ]),
+    );
+  });
+
+  it("does not send back what came from the CRM", async () => {
+    const s = setup();
+    const a = await addLead();
+    const b = await addLead({ company: "Outra", website: "", email: "o@outra.test", phone: "", name: "" });
+    const c = await addLead({ company: "Mais", website: "", email: "m@mais.test", phone: "", name: "" }, "scored");
+    await s.sync();
+    await s.hook(event("client.opted_out", a));
+    await s.hook(event("client.anonymized", b));
+    s.crm.suppressions = [{ type: "email", hash: sha("m@mais.test"), created_at: "2026-12-20T10:00:00+00:00" }];
+    await pullCrm(s.rt);
+    expect((await company(c))?.stage).toBe("opted_out");
+    await sweepJobs(s.rt);
+    await drain(s.rt, s.queue);
+    expect(sent(s.calls)).toHaveLength(0);
+  });
+
+  it("keeps no hashes when there is no CRM", async () => {
+    const s = setup({});
+    await addSuppression(db, { kind: "email", value: "x@y.test", reason: "asked" }, SECRET);
+    await sweepJobs(s.rt);
+    await drain(s.rt, s.queue);
+    expect(s.calls).toHaveLength(0);
+    expect((await db.select().from(jobs))[0]).toMatchObject({ status: "succeeded", payload: {} });
+  });
+});
+
 describe("POST /webhooks/crm", () => {
   it("refuses a bad signature, an old one and a bad body, before touching data", async () => {
     const s = setup();
@@ -496,6 +571,24 @@ describe("reading the CRM", () => {
     const n = stored.length;
     expect(await pullCrm(s.rt, { now: true })).toBe("ok");
     expect(await countRows(db, "suppressions")).toBe(n);
+  });
+
+  it("erases a lead whose anonymization webhook was lost", async () => {
+    const s = setup();
+    const id = await addLead();
+    await s.sync();
+    const at = "2026-12-20T10:00:00+00:00";
+    s.crm.anonymized = [
+      { external_ref: crypto.randomUUID(), anonymized_at: at },
+      { external_ref: id, anonymized_at: at },
+    ];
+    expect(await pullCrm(s.rt)).toBe("ok");
+    expect(await company(id)).toBeUndefined();
+    expect(await addLead()).toBeNull();
+    expect(s.calls.at(-1)?.url).not.toContain("since=");
+    expect(await pullCrm(s.rt, { now: true })).toBe("ok");
+    const since = new URL(s.calls.at(-1)?.url as string).searchParams.get("since") as string;
+    expect(Date.now() - Date.parse(since)).toBeGreaterThan(24 * 3_600_000);
   });
 
   it("runs at most once per interval, continues where it stopped, and records a failure", async () => {

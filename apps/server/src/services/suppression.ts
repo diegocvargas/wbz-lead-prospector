@@ -14,7 +14,7 @@ import {
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { OptOutToken } from "../lib/optout-token.ts";
 import { logAction } from "./audit-log.ts";
-import { queueCrmOptOuts } from "./crm-links.ts";
+import { queueCrmOptOuts, queueCrmSuppressions } from "./crm-links.ts";
 
 type Company = typeof companies.$inferSelect;
 
@@ -88,16 +88,20 @@ export async function checkContactable(db: DbOrTx, company: Company, secret: str
 export async function optOutLead(
   tx: Tx,
   companyId: string,
-  opts: { secret: string; reason: string; actor: "user" | "system" },
+  opts: { secret: string; reason: string; actor: "user" | "system"; fromCrm?: boolean },
 ): Promise<number> {
   const [company] = await tx.select().from(companies).where(eq(companies.id, companyId));
   if (!company) return 0;
   const members = await groupMembers(tx, company);
-  for (const key of await keysOf(tx, members)) {
-    await tx
+  const keys = await keysOf(tx, members);
+  let added = 0;
+  for (const key of keys) {
+    const rows = await tx
       .insert(suppressions)
       .values({ kind: key.kind, valueHash: await hashSuppressionKey(key, opts.secret), reason: opts.reason })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ id: suppressions.id });
+    added += rows.length;
   }
   const ids = members.map((m) => m.id);
   // Leads are locked before their drafts and messages, in the same order as an approval.
@@ -109,6 +113,7 @@ export async function optOutLead(
     .for("update");
   const moved = locked.filter((m) => m.stage !== "opted_out");
   await stopOutreach(tx, ids, "the lead opted out");
+  if (!opts.fromCrm && (added || moved.length)) await queueCrmSuppressions(tx, keys);
   for (const m of moved) {
     await tx.update(companies).set({ stage: "opted_out" }).where(eq(companies.id, m.id));
     await tx.insert(stageEvents).values({
