@@ -106,7 +106,7 @@ function DraftReview(
           )}
         </div>
         {d.step > 0 && !(d.channel === "email" && p.repliesRead) && (
-          <p class="flash">
+          <p class="note-box">
             Check your {d.channel === "email" ? "inbox" : "Instagram"} for an answer first. If there is one, mark it in
             the <a href="/outbox">Outbox</a> and this draft goes away.
           </p>

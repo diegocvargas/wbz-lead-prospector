@@ -6,6 +6,7 @@ import { useTestDb } from "./helpers.ts";
 import { contacted, ORIGIN, use, world } from "./wa-world.ts";
 
 const db = useTestDb();
+const toolRt = () => world(db).rt;
 const text = (t: string) => ({ type: "text", text: t });
 
 /** Ask, with the model proposing `input`. Returns the chat and the message that holds the proposal. */
@@ -71,11 +72,11 @@ describe("proposals", () => {
 
   it("can't propose an opt-out, or anything for a lead that opted out", async () => {
     const id = await contacted(db);
-    expect(await runTool(db, "propose_stage_change", { lead_id: id, stage: "opted_out" })).toMatchObject({
+    expect(await runTool(toolRt(), "propose_stage_change", { lead_id: id, stage: "opted_out" })).toMatchObject({
       isError: true,
     });
     await db.update(companies).set({ stage: "opted_out" }).where(eq(companies.id, id));
-    const r = await runTool(db, "propose_stage_change", { lead_id: id, stage: "won" });
+    const r = await runTool(toolRt(), "propose_stage_change", { lead_id: id, stage: "won" });
     expect(r.proposal).toBeUndefined();
   });
 
@@ -92,7 +93,7 @@ describe("summarize_conversation", () => {
     const id = await contacted(db);
     const w = world(db);
     await w.talk("Me liga 54 99999-1234 ou ana@x.test, o site está lento [ref:A7K2BC]");
-    const r = await runTool(db, "summarize_conversation", { lead_id: id });
+    const r = await runTool(toolRt(), "summarize_conversation", { lead_id: id });
     expect(r.content).toContain("o site está lento");
     expect(r.content).not.toMatch(/99999-1234|ana@x|5554999990000/);
     expect(r.leads).toEqual([id]);

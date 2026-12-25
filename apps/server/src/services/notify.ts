@@ -3,7 +3,7 @@ import { calls, companies, type DbOrTx } from "@wbz/db";
 import { eq } from "drizzle-orm";
 import { digestLines } from "./digest.ts";
 import { enqueue } from "./jobs.ts";
-import type { Runtime } from "./runtime.ts";
+import { inDemo, type Runtime } from "./runtime.ts";
 
 /**
  * Messages to the operator (Telegram or email), never to a lead. They carry
@@ -29,6 +29,7 @@ export interface Notice {
 }
 
 export function notificationBlockers(rt: Pick<Runtime, "settings" | "email">): string[] {
+  if (inDemo(rt)) return [];
   const { env, config } = rt.settings;
   const { channel, email } = config.notifications;
   if (channel === "none") return ["notifications.channel is not set in APP_CONFIG"];

@@ -12,7 +12,7 @@ import { nodeResolver } from "./lib/safe-fetch.ts";
 import { JOB_HANDLERS } from "./services/handlers.ts";
 import { enqueue } from "./services/jobs.ts";
 import { MemoryQueue } from "./services/memory-queue.ts";
-import { placesLimiter, type Runtime } from "./services/runtime.ts";
+import { inDemo, placesLimiter, type Runtime } from "./services/runtime.ts";
 import { minuteTick } from "./services/tick.ts";
 
 const envFile = fileURLToPath(new URL("../../../.env", import.meta.url));
@@ -50,6 +50,7 @@ const server = serve({ fetch: app.fetch, port, hostname: process.env.HOST ?? "12
 const tick = async () => {
   try {
     await minuteTick(rt);
+    if (inDemo(rt)) return;
     const day = new Date().toISOString().slice(0, 10);
     await enqueue(db, queue, {
       kind: "prune_expired",

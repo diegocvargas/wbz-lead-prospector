@@ -15,7 +15,7 @@ import { signOptOutToken } from "../lib/optout-token.ts";
 import { logAction } from "./audit-log.ts";
 import type { ActionResult } from "./drafts.ts";
 import { DeferJobError, enqueue } from "./jobs.ts";
-import type { Runtime } from "./runtime.ts";
+import { inDemo, type Runtime } from "./runtime.ts";
 import { checkContactable, optOutLead, stopOutreach } from "./suppression.ts";
 
 type Message = typeof messages.$inferSelect;
@@ -23,6 +23,7 @@ const SEND_LOCK = 7_302_026;
 
 /** Why no email can leave right now, in words for the dashboard. Empty = sending is on. */
 export function sendingBlockers(rt: Pick<Runtime, "settings" | "email">): string[] {
+  if (inDemo(rt)) return [];
   const { env, config } = rt.settings;
   const out: string[] = [];
   if (!env.OUTBOUND_ENABLED) out.push("OUTBOUND_ENABLED is off (kill switch)");

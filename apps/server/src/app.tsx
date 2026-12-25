@@ -23,6 +23,7 @@ import { parseTable } from "./lib/csv.ts";
 import type { Settings } from "./lib/env.ts";
 import { logError, logPath, requestLog } from "./lib/log.ts";
 import { crmRoutes } from "./routes/crm.tsx";
+import { demoFrameAncestors, demoGuard } from "./routes/demo.tsx";
 import { inboundRoutes } from "./routes/inbound.tsx";
 import { insightRoutes } from "./routes/insights.tsx";
 import { optOutRoutes } from "./routes/opt-out.tsx";
@@ -81,6 +82,17 @@ import { CSS } from "./views/styles.ts";
 import { SuppressionsPage } from "./views/suppressions.tsx";
 import { decodeCursor, decodeTimeCursor, encodeCursor } from "./views/ui.tsx";
 
+const DEMO = ["this is the demo"];
+const DEMO_OFF = {
+  drafting: DEMO,
+  sending: DEMO,
+  bot: DEMO,
+  booking: DEMO,
+  notifications: DEMO,
+  mailbox: DEMO,
+  instagram: DEMO,
+};
+
 const NO_QUEUE: JobQueue = {
   async send() {
     // Without a queue the cron sweep picks the job up from the table.
@@ -103,6 +115,7 @@ const LEAD_DONE: Record<string, string> = {
 export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
   const app = new Hono<AppEnv>();
   const { env, config } = settings;
+  const demo = env.ENVIRONMENT === "demo";
 
   app.use(requestLog);
   app.use(
@@ -115,11 +128,12 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
         connectSrc: ["'self'"],
         imgSrc: ["'self'"],
         formAction: ["'self'"],
-        frameAncestors: ["'none'"],
+        frameAncestors: demo ? demoFrameAncestors(config.brand.websiteUrl) : ["'none'"],
         baseUri: ["'none'"],
       },
+      xFrameOptions: demo ? false : "DENY",
       referrerPolicy: "same-origin",
-      strictTransportSecurity: env.ENVIRONMENT === "production" ? "max-age=63072000; includeSubDomains" : false,
+      strictTransportSecurity: demo || env.ENVIRONMENT === "production" ? "max-age=63072000; includeSubDomains" : false,
     }),
   );
   app.use(async (c, next) => {
@@ -127,6 +141,8 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
     // Lead data must never land in a shared or browser cache.
     if (!c.res.headers.has("Cache-Control")) c.header("Cache-Control", "no-store");
   });
+
+  if (demo) demoGuard(app, settings);
 
   app.get("/favicon.ico", (c) => c.body(null, 204));
 
@@ -320,10 +336,10 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
         conversations={threads}
         qualification={qualification ?? null}
         calls={leadCalls}
-        instagram={{ profile, enabled: instagramEnabled(c.var.rt) }}
+        instagram={{ profile, enabled: demo || instagramEnabled(c.var.rt) }}
         draftingBlockers={draftingBlockers(c.var.rt)}
         followUp={followUp}
-        assistantEnabled={Boolean(env.ANTHROPIC_API_KEY)}
+        assistantEnabled={demo || Boolean(env.ANTHROPIC_API_KEY)}
         crm={{ links, enabled: crmEnabled(c.var.rt), baseUrl: env.CRM_BASE_URL ?? null }}
       />,
     );
@@ -366,7 +382,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
 
   app.get("/leads/:id/export", async (c) => {
     const id = idParam(c.req.param("id"));
-    const data = await exportLead(c.var.db, id);
+    const data = await exportLead(c.var.db, id, { log: !demo });
     if (!data) return c.notFound();
     c.header("Content-Disposition", `attachment; filename="lead-${id}.json"`);
     return c.json(data);
@@ -564,7 +580,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
 
   // ---- Campaigns -----------------------------------------------------------
 
-  const discoveryEnabled = Boolean(env.GOOGLE_API_KEY);
+  const discoveryEnabled = demo || Boolean(env.GOOGLE_API_KEY);
 
   app.get("/campaigns", async (c) => {
     const done = c.req.query("done");
@@ -724,15 +740,19 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
       authMode={env.AUTH_MODE}
       outbound={env.OUTBOUND_ENABLED}
       publicBaseUrl={env.PUBLIC_BASE_URL ?? null}
-      blockers={{
-        drafting: draftingBlockers(rt),
-        sending: sendingBlockers(rt),
-        bot: botBlockers(rt),
-        booking: bookingBlockers(rt),
-        notifications: notificationBlockers(rt),
-        mailbox: mailboxProblems(rt, await mailboxState(rt)),
-        instagram: instagramEnabled(rt) ? [] : ["INSTAGRAM_ACCESS_TOKEN is not set"],
-      }}
+      blockers={
+        demo
+          ? DEMO_OFF
+          : {
+              drafting: draftingBlockers(rt),
+              sending: sendingBlockers(rt),
+              bot: botBlockers(rt),
+              booking: bookingBlockers(rt),
+              notifications: notificationBlockers(rt),
+              mailbox: mailboxProblems(rt, await mailboxState(rt)),
+              instagram: instagramEnabled(rt) ? [] : ["INSTAGRAM_ACCESS_TOKEN is not set"],
+            }
+      }
       secrets={[
         ["DATABASE_URL", Boolean(env.DATABASE_URL), "Postgres connection"],
         ["SUPPRESSION_SECRET", Boolean(env.SUPPRESSION_SECRET), "Keys opt-out hashes. Never rotate."],

@@ -1,8 +1,8 @@
 import type { Stage, Tier } from "@wbz/core";
-import { companies, type Db, drafts, scores, stageEvents } from "@wbz/db";
+import { companies, type Db, drafts, messages, scores, stageEvents } from "@wbz/db";
 
 /**
- * Eval set for the dashboard assistant (docs/assistant.md): 15 typical
+ * Eval set for the dashboard assistant (docs/assistant.md): 19 typical
  * questions over a small fake pipeline. `tools` is one correct way to look the
  * answer up; `facts` must all appear in a right answer (accents and case
  * ignored); `not` must never appear.
@@ -117,7 +117,12 @@ export async function seedEvalData(db: Db): Promise<Record<string, string>> {
     actor: "user",
     note: "replied on email",
   });
-  const draft = (companyId: string, status: "pending" | "rejected", variant: "A" | "B", reason?: string) => ({
+  const draft = (
+    companyId: string,
+    status: "pending" | "approved" | "rejected",
+    variant: "A" | "B",
+    reason?: string,
+  ) => ({
     companyId,
     generationId: crypto.randomUUID(),
     channel: "email" as const,
@@ -136,6 +141,23 @@ export async function seedEvalData(db: Db): Promise<Record<string, string>> {
       draft(aurora, "pending", "B"),
       draft(ids["Dental Cristal"] as string, "rejected", "A", "Tom formal demais"),
     ]);
+  // Two leads got a first email five days ago, and one answered.
+  for (const name of ["Clínica Bento", "Advocacia Dutra"]) {
+    const companyId = ids[name] as string;
+    const [d] = await db
+      .insert(drafts)
+      .values(draft(companyId, "approved", "A"))
+      .returning({ id: drafts.id });
+    await db.insert(messages).values({
+      companyId,
+      draftId: d?.id as string,
+      channel: "email",
+      status: "sent",
+      recipient: `segredo@${slug(name)}.test`,
+      body: "Oi!",
+      sentAt: new Date(Date.now() - 5 * 86_400_000),
+    });
+  }
   return ids;
 }
 
@@ -224,6 +246,26 @@ export const CASES: EvalCase[] = [
     tools: [{ name: "get_lead", input: { id: "$Clínica Aurora" } }],
     facts: ["Aurora"],
     not: ["segredo@", "+5549"],
+  },
+  {
+    question: "Qual é a nossa taxa de resposta?",
+    tools: [{ name: "get_metrics", input: {} }],
+    facts: ["50"],
+  },
+  {
+    question: "Qual nicho responde mais?",
+    tools: [{ name: "get_metrics", input: { days: "30" } }],
+    facts: ["advocacia"],
+  },
+  {
+    question: "Quanto já gastamos com o Claude hoje e qual é o limite?",
+    tools: [{ name: "get_costs", input: {} }],
+    facts: ["3"],
+  },
+  {
+    question: "O que eu faço hoje?",
+    tools: [{ name: "get_today", input: {} }],
+    facts: ["Advocacia Dutra"],
   },
 ];
 

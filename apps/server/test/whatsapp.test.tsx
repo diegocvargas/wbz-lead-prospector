@@ -71,7 +71,7 @@ describe("who is writing", () => {
     expect((await w.lead(id))?.stage).toBe("replied");
     expect(await countRows(db, "companies")).toBe(1);
     expect(w.notices).toEqual([
-      expect.stringMatching(/Novo contato[\s\S]*Clínica Sorriso[\s\S]*app\.test\/conversations\//),
+      expect.stringMatching(/Nova resposta[\s\S]*Clínica Sorriso[\s\S]*app\.test\/conversations\//),
     ]);
     expect(w.sent[0]).toMatchObject({ to: ANA, type: "text" });
     expect(JSON.stringify(w.claude[0]?.system)).toContain("Clínica Sorriso");

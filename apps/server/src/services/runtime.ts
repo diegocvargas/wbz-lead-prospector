@@ -51,3 +51,6 @@ export class ManualQueue implements JobQueue {
     return this.sent.splice(0);
   }
 }
+
+/** The public demo has no keys on purpose, so its screens don't list what is missing. */
+export const inDemo = (rt: Pick<Runtime, "settings">) => rt.settings.env.ENVIRONMENT === "demo";

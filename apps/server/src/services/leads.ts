@@ -190,7 +190,7 @@ export async function addNote(db: Db, id: string, note: string): Promise<boolean
 }
 
 /** Everything stored about one lead, for an LGPD access request. */
-export async function exportLead(db: DbOrTx, id: string) {
+export async function exportLead(db: DbOrTx, id: string, { log = true } = {}) {
   const lead = await getLead(db, id);
   if (!lead) return null;
   const [
@@ -228,7 +228,7 @@ export async function exportLead(db: DbOrTx, id: string) {
         )
         .orderBy(asc(waMessages.seq))
     : [];
-  await logAction(db, "lead.export", { type: "lead", id });
+  if (log) await logAction(db, "lead.export", { type: "lead", id });
   return {
     exportedAt: new Date().toISOString(),
     ...lead,

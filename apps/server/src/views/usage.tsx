@@ -1,4 +1,5 @@
 import type { usageReport } from "../services/usage.ts";
+import { BarChart, shortDay } from "./charts.tsx";
 import { fmtDate, fmtNumber, fmtUsd, Layout } from "./layout.tsx";
 import { EmptyState, Meter, PageHeader } from "./ui.tsx";
 
@@ -11,7 +12,6 @@ const PURPOSE: Record<string, string> = {
   assistant: "Assistant",
   whatsapp: "WhatsApp agent",
 };
-const shortDay = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 
 export function UsagePage(p: {
   report: Report;
@@ -187,88 +187,20 @@ export function UsagePage(p: {
   );
 }
 
-const W = 900;
-const H = 200;
-const M = { top: 20, right: 8, bottom: 24, left: 56 };
-
-/** Round up to 1, 2 or 5 times a power of ten, so the axis has clean numbers. */
-function niceMax(v: number): number {
-  const p = 10 ** Math.floor(Math.log10(v));
-  return ([1, 2, 5, 10].find((m) => v <= m * p * 1.0001) ?? 10) * p;
-}
-
-/** Bars drawn on the server. Hover shows the day's value; the table below holds every number. */
-export function DailyCost(p: { days: Report["days"]; cap: number }) {
-  const top = Math.max(...p.days.map((d) => d.usd));
-  const max = niceMax(top);
-  const inner = { w: W - M.left - M.right, h: H - M.top - M.bottom };
-  const slot = inner.w / p.days.length;
-  const bar = Math.min(18, slot - 4);
-  const y = (v: number) => M.top + inner.h * (1 - v / max);
-  const peak = p.days.findIndex((d) => d.usd === top);
+function DailyCost(p: { days: Report["days"]; cap: number }) {
   return (
-    <figure class="chart">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Claude cost per day for 30 days, highest ${fmtUsd(top)}`}>
-        {[0, max / 2, max].map((v) => (
-          <>
-            <line class="grid-line" x1={M.left} x2={W - M.right} y1={y(v)} y2={y(v)} />
-            <text class="axis" x={M.left - 8} y={y(v) + 4} text-anchor="end">
-              {fmtNumber(v, max < 0.05 ? 3 : 2)}
-            </text>
-          </>
-        ))}
-        {p.days.map((d, i) => {
-          const x = M.left + i * slot + (slot - bar) / 2;
-          const h = Math.max(d.usd > 0 ? 1.5 : 0, inner.h * (d.usd / max));
-          const base = M.top + inner.h;
-          const r = Math.min(4, h);
-          return (
-            <g class="bar">
-              <title>
-                {shortDay(d.day)}: {fmtUsd(d.usd)}
-              </title>
-              <rect class="hit" x={M.left + i * slot} y={M.top} width={slot} height={inner.h} />
-              {h > 0 && (
-                <path
-                  d={`M${x},${base} v${-(h - r)} q0,${-r} ${r},${-r} h${bar - 2 * r} q${r},0 ${r},${r} v${h - r} z`}
-                />
-              )}
-              {i === peak && (
-                <text class="value" x={x + bar / 2} y={base - h - 6} text-anchor="middle">
-                  {fmtNumber(d.usd, d.usd < 0.01 ? 4 : 2)}
-                </text>
-              )}
-              {(p.days.length - 1 - i) % 7 === 0 && (
-                <text class="axis" x={x + bar / 2} y={H - 6} text-anchor="middle">
-                  {shortDay(d.day)}
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </svg>
-      <figcaption class="small muted">US$ per day, São Paulo time. The daily cap is {fmtUsd(p.cap)}.</figcaption>
-      <details>
-        <summary>Show as a table</summary>
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Day</th>
-              <th scope="col" class="num">
-                Cost
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {[...p.days].reverse().map((d) => (
-              <tr>
-                <td>{shortDay(d.day)}</td>
-                <td class="num">{fmtUsd(d.usd)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </details>
-    </figure>
+    <BarChart
+      label="Claude cost per day for 30 days"
+      bars={p.days.map((d, i) => ({
+        name: shortDay(d.day),
+        value: d.usd,
+        tick: (p.days.length - 1 - i) % 7 === 0,
+      }))}
+      format={fmtUsd}
+      short={(n) => fmtNumber(n, n > 0 && n < 0.01 ? 4 : 2)}
+      axis={(n, max) => fmtNumber(n, max < 0.05 ? 3 : 2)}
+      columns={["Day", "Cost"]}
+      caption={`US$ per day, São Paulo time. The daily cap is ${fmtUsd(p.cap)}.`}
+    />
   );
 }

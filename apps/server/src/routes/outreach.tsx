@@ -26,7 +26,7 @@ import {
   sendingBlockers,
   sendState,
 } from "../services/outbox.ts";
-import type { Runtime } from "../services/runtime.ts";
+import { inDemo, type Runtime } from "../services/runtime.ts";
 import { latestScore, queueScore, scoreBacklog } from "../services/scoring.ts";
 import { ApprovalsPage } from "../views/approvals.tsx";
 import type { FlashMessage } from "../views/layout.tsx";
@@ -73,7 +73,7 @@ export function outreachRoutes(app: App) {
         }
         limits={outreach}
         thread={thread}
-        repliesRead={Boolean(rt.mailbox)}
+        repliesRead={inDemo(rt) || Boolean(rt.mailbox)}
         draftingBlockers={draftingBlockers(rt)}
         sendingBlockers={sendingBlockers(rt)}
         undrafted={undrafted}

@@ -8,11 +8,22 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { newRefCode, whatsappLink } from "@wbz/core";
-import { audits, calls, companies, conversations, drafts, findings, qualifications, waMessages } from "@wbz/db";
+import {
+  audits,
+  calls,
+  companies,
+  conversations,
+  type Db,
+  drafts,
+  findings,
+  qualifications,
+  waMessages,
+} from "@wbz/db";
 import { createNodeDb } from "@wbz/db/node";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { loadSettings } from "./lib/env.ts";
 import { loadPrompts } from "./lib/prompts-node.ts";
+import { seedDemo } from "./services/demo-seed.ts";
 import { runImport } from "./services/import.ts";
 import { changeStage } from "./services/leads.ts";
 import { ManualQueue, placesLimiter, type Runtime } from "./services/runtime.ts";
@@ -24,6 +35,11 @@ const settings = loadSettings(process.env);
 if (settings.env.ENVIRONMENT === "production") {
   console.error("Refusing to seed a production database.");
   process.exit(1);
+}
+
+if (process.argv.includes("--demo")) {
+  await seedDemoDatabase();
+  process.exit(0);
 }
 
 const niches = ["odontologia", "advocacia", "imobiliária", "estética", "academia"];
@@ -52,9 +68,8 @@ const rows = Array.from({ length: 20 }, (_, i) => {
   };
 });
 
-/** Audits, scores and drafts for the leads that have none yet. */
-async function seedOutreach() {
-  const rt: Runtime = {
+function offline(db: Db): Runtime {
+  return {
     db,
     // Without a key scoring uses rules only and nothing is drafted by a model.
     settings: { ...settings, env: { ...settings.env, ANTHROPIC_API_KEY: undefined } },
@@ -68,6 +83,22 @@ async function seedOutreach() {
     prompts: loadPrompts(),
     email: null,
   };
+}
+
+/** `pnpm db:seed --demo`: fills the demo's own database (ENVIRONMENT=demo). The demo also does it by itself every day. */
+async function seedDemoDatabase() {
+  const demo = createNodeDb(settings.env.DATABASE_URL, 1);
+  try {
+    await seedDemo(offline(demo.db));
+    console.log("demo data written");
+  } finally {
+    await demo.close();
+  }
+}
+
+/** Audits, scores and drafts for the leads that have none yet. */
+async function seedOutreach() {
+  const rt = offline(db);
   const fresh = await db
     .select()
     .from(companies)

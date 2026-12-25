@@ -13,7 +13,7 @@ import type { Prompts } from "./lib/prompts.ts";
 import { dohResolver } from "./lib/safe-fetch.ts";
 import { JOB_HANDLERS } from "./services/handlers.ts";
 import { enqueue, runJob } from "./services/jobs.ts";
-import { type JobQueue, placesLimiter, type Runtime } from "./services/runtime.ts";
+import { inDemo, type JobQueue, placesLimiter, type Runtime } from "./services/runtime.ts";
 import { minuteTick } from "./services/tick.ts";
 
 type Bindings = Record<string, unknown> & { JOBS?: Queue<{ jobId: string }>; JOBS_LIVE?: Queue<{ jobId: string }> };
@@ -112,7 +112,7 @@ export default {
     const work = (async () => {
       try {
         await minuteTick(rt);
-        if (controller.cron === "0 6 * * *") {
+        if (controller.cron === "0 6 * * *" && !inDemo(rt)) {
           const day = new Date(controller.scheduledTime).toISOString().slice(0, 10);
           await enqueue(rt.db, rt.queue, {
             kind: "prune_expired",

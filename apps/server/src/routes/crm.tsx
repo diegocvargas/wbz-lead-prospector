@@ -1,6 +1,6 @@
 import { HTTPException } from "hono/http-exception";
 import { crmEnabled, crmOverview, pullCrm, sendToCrm, sweepCrm, testCrm } from "../services/crm.ts";
-import type { Runtime } from "../services/runtime.ts";
+import { inDemo, type Runtime } from "../services/runtime.ts";
 import { CrmPage } from "../views/crm.tsx";
 import type { FlashMessage } from "../views/layout.tsx";
 import { type App, idParam } from "./shared.ts";
@@ -13,6 +13,7 @@ export function crmRoutes(app: App) {
       <CrmPage
         {...(await crmOverview(rt.db))}
         baseUrl={env.CRM_BASE_URL ?? null}
+        demo={inDemo(rt)}
         enabled={crmEnabled(rt)}
         webhook={Boolean(env.CRM_WEBHOOK_SECRET)}
         publicBaseUrl={env.PUBLIC_BASE_URL ?? null}

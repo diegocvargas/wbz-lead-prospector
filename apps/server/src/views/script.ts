@@ -61,6 +61,7 @@ export const APP_JS = `(() => {
       };
       try {
         const res = await fetch(f.dataset.stream, { method: "POST", body });
+        if (res.status === 403) return fail("Not available here. In the demo, nothing is sent.");
         if (!res.ok || !(res.headers.get("content-type") || "").startsWith("text/event-stream")) throw new Error();
         const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
         let buffer = "";
@@ -137,7 +138,7 @@ export const APP_JS = `(() => {
   };
 
   // Shortcuts: "/" focuses search; "g" then a letter goes to a section, except on pages that use G themselves. Never while typing.
-  const GO = { t: "/", a: "/approvals", b: "/outbox", u: "/usage", w: "/conversations", h: "/calls", c: "/campaigns", l: "/leads", i: "/imports", d: "/dedupe", j: "/jobs", o: "/suppressions", s: "/settings" };
+  const GO = { t: "/", a: "/approvals", b: "/outbox", m: "/metrics", u: "/usage", w: "/conversations", h: "/calls", c: "/campaigns", l: "/leads", i: "/imports", d: "/dedupe", j: "/jobs", o: "/suppressions", s: "/settings" };
   let pendingG = 0;
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && typing(document.activeElement)) return document.activeElement.blur();

@@ -16,7 +16,7 @@ import { latestAudit } from "./audit.ts";
 import { logAction } from "./audit-log.ts";
 import { DeferJobError, dispatch, enqueue } from "./jobs.ts";
 import { asData, askStructured, campaignOf, LlmBudgetError, LlmOutputError, sellerBlock } from "./llm.ts";
-import type { Runtime } from "./runtime.ts";
+import { inDemo, type Runtime } from "./runtime.ts";
 import { checkContactable, groupMembers } from "./suppression.ts";
 
 type Company = typeof companies.$inferSelect;
@@ -24,6 +24,7 @@ export type Draft = typeof drafts.$inferSelect;
 
 /** What is missing before anything can be drafted, for the UI and the jobs. */
 export function draftingBlockers(rt: Pick<Runtime, "settings">): string[] {
+  if (inDemo(rt)) return [];
   const out: string[] = [];
   if (!rt.settings.env.ANTHROPIC_API_KEY) out.push("ANTHROPIC_API_KEY is not set");
   if (!rt.settings.config.brand.whatsappNumber) out.push("brand.whatsappNumber is not set in APP_CONFIG");
