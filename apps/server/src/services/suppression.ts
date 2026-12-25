@@ -1,4 +1,4 @@
-import { CONTACTABLE_STAGES, hashSuppressionKey, type SuppressionKey } from "@wbz/core";
+import { CONTACTABLE_STAGES, hashSuppressionKey, type SuppressionKey, suppressionHashes } from "@wbz/core";
 import {
   companies,
   contacts,
@@ -43,6 +43,23 @@ async function keysOf(db: DbOrTx, members: Company[]): Promise<SuppressionKey[]>
   return raw.filter((k): k is SuppressionKey => Boolean(k.value));
 }
 
+/** Is any of these values on the opt-out list, whether it was added here or read from the CRM? */
+export async function onSuppressionList(db: DbOrTx, keys: SuppressionKey[], secret: string): Promise<boolean> {
+  const hashes = (await Promise.all(keys.map((k) => suppressionHashes(k, secret)))).flat();
+  if (!hashes.length) return false;
+  const [hit] = await db
+    .select({ id: suppressions.id })
+    .from(suppressions)
+    .where(inArray(suppressions.valueHash, hashes))
+    .limit(1);
+  return Boolean(hit);
+}
+
+/** The same check for a lead with its contacts and branches, whatever its stage. */
+export async function isSuppressed(db: DbOrTx, company: Company, secret: string): Promise<boolean> {
+  return onSuppressionList(db, await keysOf(db, await groupMembers(db, company)), secret);
+}
+
 export type Contactable = { ok: true } | { ok: false; reason: string };
 
 /**
@@ -53,14 +70,8 @@ export type Contactable = { ok: true } | { ok: false; reason: string };
 export async function checkContactable(db: DbOrTx, company: Company, secret: string): Promise<Contactable> {
   const members = await groupMembers(db, company);
   if (members.some((m) => m.stage === "opted_out")) return { ok: false, reason: "the lead opted out" };
-  const hashes = await Promise.all((await keysOf(db, members)).map((k) => hashSuppressionKey(k, secret)));
-  if (hashes.length) {
-    const [hit] = await db
-      .select({ id: suppressions.id })
-      .from(suppressions)
-      .where(inArray(suppressions.valueHash, hashes))
-      .limit(1);
-    if (hit) return { ok: false, reason: "on the opt-out list" };
+  if (await onSuppressionList(db, await keysOf(db, members), secret)) {
+    return { ok: false, reason: "on the opt-out list" };
   }
   if (!CONTACTABLE_STAGES.includes(company.stage))
     return { ok: false, reason: `the lead is already "${company.stage}"` };

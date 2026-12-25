@@ -1,5 +1,6 @@
 import type { JobKind } from "@wbz/core";
 import { runAudit } from "./audit.ts";
+import { runCrmOptOut, runCrmPush } from "./crm.ts";
 import { runDiscoveryQuery } from "./discovery.ts";
 import { runDraft } from "./drafts.ts";
 import type { JobHandler } from "./jobs.ts";
@@ -14,4 +15,6 @@ export const JOB_HANDLERS: Record<JobKind, JobHandler> = {
   score_lead: runScore,
   draft_outreach: runDraft,
   send_email: runSendEmail,
+  crm_push: runCrmPush,
+  crm_opt_out: runCrmOptOut,
 };

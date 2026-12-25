@@ -1,4 +1,5 @@
 export * from "./config.ts";
+export * from "./crm.ts";
 export * from "./dedupe.ts";
 export * from "./findings.ts";
 export * from "./html-audit.ts";

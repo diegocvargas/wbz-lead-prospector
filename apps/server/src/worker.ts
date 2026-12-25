@@ -9,6 +9,7 @@ import { loadSettings, type Settings } from "./lib/env.ts";
 import { logError } from "./lib/log.ts";
 import type { Prompts } from "./lib/prompts.ts";
 import { dohResolver } from "./lib/safe-fetch.ts";
+import { crmTick } from "./services/crm.ts";
 import { JOB_HANDLERS } from "./services/handlers.ts";
 import { enqueue, runJob, sweepJobs } from "./services/jobs.ts";
 import { type JobQueue, placesLimiter, type Runtime } from "./services/runtime.ts";
@@ -102,6 +103,7 @@ export default {
     const work = (async () => {
       try {
         await sweepJobs(rt);
+        await crmTick(rt);
         if (controller.cron === "0 6 * * *") {
           const day = new Date(controller.scheduledTime).toISOString().slice(0, 10);
           await enqueue(rt.db, rt.queue, {

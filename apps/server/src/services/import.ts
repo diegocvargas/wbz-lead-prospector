@@ -1,7 +1,6 @@
 import {
   type AppConfig,
   decideMatch,
-  hashSuppressionKey,
   type MatchCandidates,
   type NormalizedLead,
   prepareLead,
@@ -16,11 +15,11 @@ import {
   importRows,
   imports,
   stageEvents,
-  suppressions,
   type Tx,
 } from "@wbz/db";
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import { sha256Hex } from "../lib/hash.ts";
+import { onSuppressionList } from "./suppression.ts";
 
 export type ImportSource = "manual_csv" | "manual_paste" | "manual_form" | "google_places";
 export type RowOutcome = "created" | "merged" | "review" | "suppressed" | "invalid";
@@ -179,14 +178,8 @@ async function importRow(
   const { lead, warnings } = prepared;
 
   // Suppression first: an opted-out business is never stored again.
-  const hashes = await Promise.all(suppressionKeysFor(lead).map((k) => hashSuppressionKey(k, deps.suppressionSecret)));
-  if (hashes.length > 0) {
-    const [hit] = await tx
-      .select({ id: suppressions.id })
-      .from(suppressions)
-      .where(inArray(suppressions.valueHash, hashes))
-      .limit(1);
-    if (hit) return record("suppressed", null, ["matches the suppression list; row discarded"], false);
+  if (await onSuppressionList(tx, suppressionKeysFor(lead), deps.suppressionSecret)) {
+    return record("suppressed", null, ["matches the suppression list; row discarded"], false);
   }
 
   const decision = decideMatch(lead, await findCandidates(tx, deps.config, lead), deps.config);

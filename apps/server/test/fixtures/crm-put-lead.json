@@ -1,0 +1,19 @@
+{
+  "source": "prospector",
+  "prospector_url": "https://prospector.example/leads/9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f",
+  "company": {
+    "name": "Clínica Sorriso", "cnpj": "11222333000181",
+    "domain": "clinicasorriso.com.br", "website_url": "https://www.clinicasorriso.com.br",
+    "phone_e164": "+5554999990000", "email": "contato@clinicasorriso.com.br",
+    "city": "Passo Fundo", "state": "RS", "niche": "odontologia",
+    "instagram_handle": "clinicasorriso", "platform": "wix"
+  },
+  "contacts": [{ "name": "Ana Souza", "role": "Sócia", "email": "ana@clinicasorriso.com.br", "phone_e164": "+5554988887777" }],
+  "dedupe": { "domain": "clinicasorriso.com.br", "phone_e164": "+5554999990000", "cnpj": "11222333000181" },
+  "scores": { "fit": 82, "ability_to_pay": 64, "priority": 75, "tier": "A", "reasoning": "Site lento no celular e sem agendamento online." },
+  "findings": [{ "code": "slow_mobile", "severity": "high", "text": "Site leva 9,2s para carregar no celular (PageSpeed 23/100)" }],
+  "qualification": { "service_interest": "site", "budget_range": "5-10k", "timeline": "30d", "decision_maker": true, "main_pain": "Pacientes não conseguem marcar consulta pelo site." },
+  "stage": "qualified",
+  "field_sources": [{ "field": "phone_e164", "source": "google_places", "collected_at": "2026-11-20T12:00:00Z" }],
+  "occurred_at": "2026-11-26T18:00:00Z"
+}

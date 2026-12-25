@@ -10,8 +10,8 @@ export function SuppressionsPage(p: {
     <Layout title="Opt-outs" active="/suppressions">
       <h1>Opt-outs</h1>
       <p class="muted">
-        Checked before every import (and, from M3, before every draft). Values are stored only as keyed hashes, so this
-        list cannot be read back, only matched against.
+        Checked before every import, draft and send, and shared with the CRM when it is connected. Values are stored
+        only as keyed hashes, so this list cannot be read back, only matched against.
       </p>
       {p.flash && <Flash kind={p.flash.kind}>{p.flash.text}</Flash>}
       <form method="post" action="/suppressions" class="card filters">

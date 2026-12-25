@@ -17,6 +17,7 @@ import {
   campaigns,
   companies,
   contacts,
+  crmLinks,
   type Db,
   type DbOrTx,
   dedupeCandidates,
@@ -32,6 +33,7 @@ import {
 import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { sha256Hex } from "../lib/hash.ts";
 import { logAction } from "./audit-log.ts";
+import { queueCrmOptOuts } from "./crm-links.ts";
 import { optOutLead, stopOutreach } from "./suppression.ts";
 
 export interface LeadFilters {
@@ -174,12 +176,13 @@ export async function changeStage(db: Db, id: string, to: Stage, note: string | 
 export async function exportLead(db: DbOrTx, id: string) {
   const lead = await getLead(db, id);
   if (!lead) return null;
-  const [auditRows, findingRows, scoreRows, draftRows, messageRows] = await Promise.all([
+  const [auditRows, findingRows, scoreRows, draftRows, messageRows, crmRows] = await Promise.all([
     db.select().from(audits).where(eq(audits.companyId, id)).orderBy(desc(audits.finishedAt)),
     db.select().from(findings).where(eq(findings.companyId, id)),
     db.select().from(scores).where(eq(scores.companyId, id)).orderBy(desc(scores.createdAt)),
     db.select().from(drafts).where(eq(drafts.companyId, id)).orderBy(desc(drafts.createdAt)),
     db.select().from(messages).where(eq(messages.companyId, id)).orderBy(desc(messages.createdAt)),
+    db.select().from(crmLinks).where(eq(crmLinks.companyId, id)),
   ]);
   await logAction(db, "lead.export", { type: "lead", id });
   return {
@@ -190,6 +193,7 @@ export async function exportLead(db: DbOrTx, id: string) {
     scores: scoreRows,
     drafts: draftRows,
     messages: messageRows,
+    crm: crmRows,
   };
 }
 
@@ -197,9 +201,13 @@ export async function exportLead(db: DbOrTx, id: string) {
  * LGPD deletion: removes the company, its contacts, provenance, timeline and
  * the raw import rows that carried its data. With `suppress`, its email,
  * phone, domain and CNPJ are added to the suppression list (as keyed hashes)
- * so it is never imported again.
+ * so it is never imported again, and the CRM is told that it opted out.
  */
-export async function deleteLead(db: Db, id: string, opts: { suppress: boolean; secret: string }) {
+export async function deleteLead(
+  db: DbOrTx,
+  id: string,
+  opts: { suppress: boolean; secret: string; actor?: "user" | "system" },
+) {
   return db.transaction(async (tx) => {
     const [company] = await tx.select().from(companies).where(eq(companies.id, id)).for("update");
     if (!company) return false;
@@ -225,6 +233,11 @@ export async function deleteLead(db: Db, id: string, opts: { suppress: boolean; 
           })
           .onConflictDoNothing();
       }
+      const links = await tx.select().from(crmLinks).where(eq(crmLinks.companyId, id));
+      await queueCrmOptOuts(
+        tx,
+        links.filter((l) => !l.optedOutAt).map((l) => l.externalRef),
+      );
     }
     await tx.delete(importRows).where(eq(importRows.companyId, id));
     // Cached Places data for this business (audits, findings, sources and campaign links cascade).
@@ -256,7 +269,7 @@ export async function deleteLead(db: Db, id: string, opts: { suppress: boolean; 
       );
     }
     await tx.delete(companies).where(eq(companies.id, id));
-    await logAction(tx, "lead.delete", { type: "lead", id }, { suppressed: opts.suppress });
+    await logAction(tx, "lead.delete", { type: "lead", id }, { suppressed: opts.suppress }, opts.actor);
     return true;
   });
 }
@@ -421,6 +434,8 @@ export async function mergeCandidate(db: Db, candidateId: string, secret: string
     // Its scores go with it, but what was written or sent to it is history the kept lead needs.
     await tx.update(drafts).set({ companyId: keepId }).where(eq(drafts.companyId, dropId));
     await tx.update(messages).set({ companyId: keepId }).where(eq(messages.companyId, dropId));
+    // The CRM keeps knowing the dropped lead by its old id, so its updates and opt-outs still find the kept one.
+    await tx.update(crmLinks).set({ companyId: keepId }).where(eq(crmLinks.companyId, dropId));
     // Branches of the dropped lead now belong to the kept one (and the kept one cannot point at itself).
     await tx
       .update(companies)

@@ -18,6 +18,7 @@ import {
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
+  bigint,
   boolean,
   check,
   doublePrecision,
@@ -508,6 +509,51 @@ export const messages = pgTable(
     index("messages_created_idx").on(t.createdAt, t.id),
   ],
 );
+
+/** A lead the CRM knows, or is about to. One row per CRM reference. */
+export const crmLinks = pgTable(
+  "crm_links",
+  {
+    /** The id the CRM has for the lead: its own, or that of a duplicate merged into it. */
+    externalRef: uuid("external_ref").primaryKey(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    status: text("status", { enum: ["pending", "synced", "conflict", "rejected"] })
+      .notNull()
+      .default("pending"),
+    /** Version of the lead (time of its last change) already queued for the CRM. */
+    queuedVersion: timestamp("queued_version", { withTimezone: true }),
+    pushedAt: timestamp("pushed_at", { withTimezone: true }),
+    /** Error class, status or field names; never response bodies. */
+    lastError: text("last_error"),
+    /** CRM clients that may be the same business (409), for the operator to sort out there. */
+    conflictClientIds: jsonb("conflict_client_ids").$type<number[]>().notNull().default([]),
+    clientId: integer("client_id"),
+    dealId: integer("deal_id"),
+    url: text("url"),
+    /** The deal as the CRM last reported it. */
+    crmStage: text("crm_stage"),
+    crmStageChangedAt: timestamp("crm_stage_changed_at", { withTimezone: true }),
+    valueCents: bigint("value_cents", { mode: "number" }),
+    currency: text("currency"),
+    optOutQueuedAt: timestamp("opt_out_queued_at", { withTimezone: true }),
+    /** When both sides knew about the opt-out. */
+    optedOutAt: timestamp("opted_out_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [index("crm_links_company_idx").on(t.companyId), index("crm_links_status_idx").on(t.status)],
+);
+
+/** How far this app has read the CRM's opt-outs and deals. A single row. */
+export const crmSync = pgTable("crm_sync", {
+  id: text("id").primaryKey(),
+  suppressionsSince: timestamp("suppressions_since", { withTimezone: true }),
+  dealsSince: timestamp("deals_since", { withTimezone: true }),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  succeededAt: timestamp("succeeded_at", { withTimezone: true }),
+  lastError: text("last_error"),
+});
 
 /** Every Claude call: tokens and cost. No prompt or answer text. */
 export const llmCalls = pgTable(

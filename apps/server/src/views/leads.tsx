@@ -10,8 +10,10 @@ import type {
   scores,
   stageEvents,
 } from "@wbz/db";
+import type { CrmLink } from "../services/crm-links.ts";
 import type { Draft } from "../services/drafts.ts";
 import { AskForm } from "./assistant.tsx";
+import { CrmCard } from "./crm.tsx";
 import { Flash, fmtDate, fmtNumber, Layout } from "./layout.tsx";
 import { DraftsTab, ScoresTab } from "./lead-outreach.tsx";
 import { Badge, EmptyState, FilterBar, KeysetPager, PageHeader, TierBadge } from "./ui.tsx";
@@ -165,6 +167,7 @@ export interface LeadPageProps {
   messages: (typeof messages.$inferSelect)[];
   draftingBlockers: string[];
   assistantEnabled: boolean;
+  crm: { links: CrmLink[]; enabled: boolean; baseUrl: string | null };
   group: { id: string; name: string; city: string | null; groupId: string | null; stage: string }[];
   audit: { audit: typeof audits.$inferSelect; findings: (typeof findings.$inferSelect)[] } | null;
   auditPending: boolean;
@@ -313,6 +316,7 @@ function Overview(p: LeadPageProps) {
             </p>
           ))}
         </section>
+        <CrmCard {...p.crm} leadId={c.id} isBranch={Boolean(c.groupId)} optedOut={c.stage === "opted_out"} />
       </div>
 
       {p.campaigns.length > 0 && (
@@ -406,6 +410,12 @@ function Overview(p: LeadPageProps) {
             <input type="checkbox" name="suppress" value="1" checked />
             Also add its email, phone, domain and CNPJ to opt-outs so it is never imported again
           </label>
+          {p.crm.links.length > 0 && (
+            <p class="small muted">
+              The CRM has this lead too. With the box checked it also records the opt-out there. Its own copy is only
+              erased there, with "Anonymize" on the client's page.
+            </p>
+          )}
           <label class="check">
             <input type="checkbox" name="confirm" value="1" required />I understand this permanently deletes the lead
           </label>
