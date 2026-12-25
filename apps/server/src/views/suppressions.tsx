@@ -1,4 +1,4 @@
-import { SUPPRESSION_KINDS } from "@wbz/core";
+import { MANUAL_SUPPRESSION_KINDS } from "@wbz/core";
 import type { suppressions } from "@wbz/db";
 import { Flash, fmtDate, Layout } from "./layout.tsx";
 
@@ -18,7 +18,7 @@ export function SuppressionsPage(p: {
         <label>
           Type
           <select name="kind">
-            {SUPPRESSION_KINDS.map((k) => (
+            {MANUAL_SUPPRESSION_KINDS.map((k) => (
               <option value={k}>{k}</option>
             ))}
           </select>

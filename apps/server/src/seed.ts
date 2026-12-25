@@ -2,12 +2,13 @@
  * Seeds 20 obviously fake leads (".test" domains, no phone numbers, so no real
  * business is ever touched) for local development, with audits, rule scores
  * and, when brand.whatsappNumber is set, sample drafts for the approval queue.
+ * Two leads get a fake WhatsApp conversation, one of them with a booked call.
  * Calls no API. Refuses to run in production.
  */
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { newRefCode, whatsappLink } from "@wbz/core";
-import { audits, companies, drafts, findings } from "@wbz/db";
+import { audits, calls, companies, conversations, drafts, findings, qualifications, waMessages } from "@wbz/db";
 import { createNodeDb } from "@wbz/db/node";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { loadSettings } from "./lib/env.ts";
@@ -156,6 +157,85 @@ const SITE_FINDINGS: (typeof NO_SITE)[] = [
   { code: "no_viewport", severity: "high", offer: "website", text: "O site não é adaptado para celular." },
 ];
 
+/** Fake people: a user id that no one has, and no phone. */
+async function seedConversations() {
+  const leads = await db
+    .select()
+    .from(companies)
+    .where(eq(companies.notes, "seed data"))
+    .orderBy(companies.name)
+    .limit(2);
+  const [booked, waiting] = leads;
+  if (!booked || !waiting || (await db.$count(conversations))) return;
+  const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000);
+  const start = new Date(Date.now() + 5 * 86_400_000);
+  start.setUTCHours(17, 30, 0, 0);
+
+  async function thread(
+    company: typeof companies.$inferSelect,
+    n: number,
+    over: Partial<typeof conversations.$inferInsert>,
+    lines: ["lead" | "bot", string][],
+  ) {
+    const at = (i: number) => minutesAgo(n * 60 + (lines.length - i) * 2);
+    const [conv] = await db
+      .insert(conversations)
+      .values({
+        companyId: company.id,
+        waUserId: `BR.seed${n}`,
+        profileName: `Pessoa Exemplo ${n}`,
+        lastInboundAt: at(lines.findLastIndex(([who]) => who === "lead")),
+        lastMessageAt: at(lines.length - 1),
+        ...over,
+      })
+      .returning();
+    if (!conv) throw new Error("insert into conversations returned nothing");
+    await db.insert(waMessages).values(
+      lines.map(([author, text], i) => ({
+        conversationId: conv.id,
+        author,
+        status: author === "lead" ? ("received" as const) : ("read" as const),
+        text,
+        createdAt: at(i),
+      })),
+    );
+    await changeStage(db, company.id, "replied", "seed", settings.env.SUPPRESSION_SECRET);
+    return conv;
+  }
+
+  const conv = await thread(booked, 1, {}, [
+    ["lead", "Oi! Vim pelo e-mail de vocês. O site aqui demora mesmo pra abrir"],
+    ["bot", "Oi! Vi aqui que ele demora bastante no celular. Isso tem atrapalhado os agendamentos?"],
+    ["lead", "Sim, muita gente desiste e liga. Eu que decido por aqui, queria resolver logo"],
+    ["bot", "Entendi. Posso marcar uma conversa de 20 minutos, sem custo. Prefere manhã ou tarde?"],
+    ["lead", "Tarde"],
+    ["bot", "Agendado! Você recebe um lembrete por aqui antes da conversa."],
+  ]);
+  await db.insert(qualifications).values({
+    companyId: booked.id,
+    mainPain: "O site demora para abrir e os clientes desistem de agendar",
+    serviceInterest: "website",
+    timeline: "urgent",
+    decisionMaker: true,
+  });
+  await db.insert(calls).values({
+    companyId: booked.id,
+    conversationId: conv.id,
+    provider: "google",
+    status: "booked",
+    startsAt: start,
+    endsAt: new Date(start.getTime() + 20 * 60_000),
+  });
+  await changeStage(db, booked.id, "call_booked", "seed", settings.env.SUPPRESSION_SECRET);
+  const reason = "Quer negociar o preço de uma loja virtual";
+  await thread(waiting, 2, { mode: "human", handoffReason: reason, handoffAt: minutesAgo(118) }, [
+    ["lead", "Vocês fazem loja virtual? Quanto custa?"],
+    ["bot", "Fazemos sim! O valor depende do que a loja precisa. Hoje vocês já vendem on-line?"],
+    ["lead", "Já, mas quero um desconto se fechar com o site junto"],
+    ["bot", "Vou passar para uma pessoa da equipe, que te responde ainda hoje."],
+  ]);
+}
+
 const { db, close } = createNodeDb(settings.env.DATABASE_URL, 1);
 try {
   const report = await runImport(
@@ -166,6 +246,7 @@ try {
   );
   console.log("seeded:", report.counts);
   await seedOutreach();
+  await seedConversations();
 } finally {
   await close();
 }

@@ -5,12 +5,12 @@ import {
   JOB_KINDS,
   JOB_STATUSES,
   LEAD_FIELDS,
+  MANUAL_SUPPRESSION_KINDS,
   PLATFORMS,
   STAGES,
-  SUPPRESSION_KINDS,
   TIERS,
 } from "@wbz/core";
-import { campaigns, companies, type Db, importRows, imports, jobs } from "@wbz/db";
+import { calls, campaigns, companies, type Db, importRows, imports, jobs, qualifications } from "@wbz/db";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -23,12 +23,15 @@ import { parseTable } from "./lib/csv.ts";
 import type { Settings } from "./lib/env.ts";
 import { logError, logPath, requestLog } from "./lib/log.ts";
 import { crmRoutes } from "./routes/crm.tsx";
+import { inboundRoutes } from "./routes/inbound.tsx";
 import { insightRoutes } from "./routes/insights.tsx";
 import { optOutRoutes } from "./routes/opt-out.tsx";
 import { outreachRoutes } from "./routes/outreach.tsx";
 import { type AppEnv, type AppIo, definedOnly, idParam, nonEmpty, type ResolveDeps } from "./routes/shared.ts";
 import { webhookRoutes } from "./routes/webhooks.ts";
 import { latestAudit } from "./services/audit.ts";
+import { bookingBlockers } from "./services/calendar.ts";
+import { leadConversations } from "./services/conversations.ts";
 import { crmEnabled, linksOf } from "./services/crm.ts";
 import {
   createCampaign,
@@ -57,14 +60,16 @@ import {
   mergeCandidate,
   ungroupLead,
 } from "./services/leads.ts";
+import { notificationBlockers, sendTestNotice } from "./services/notify.ts";
 import { leadMessages, sendingBlockers } from "./services/outbox.ts";
-import { type JobQueue, placesLimiter } from "./services/runtime.ts";
+import { type JobQueue, placesLimiter, type Runtime } from "./services/runtime.ts";
 import { latestScore } from "./services/scoring.ts";
+import { botBlockers } from "./services/wa-outbox.ts";
 import { CampaignPage, CampaignsPage, NewCampaignPage } from "./views/campaigns.tsx";
 import { DedupePage } from "./views/dedupe.tsx";
 import { ImportDetailPage, ImportsPage, PreviewPage } from "./views/imports.tsx";
 import { JobsPage } from "./views/jobs.tsx";
-import { Layout } from "./views/layout.tsx";
+import { type FlashMessage, Layout } from "./views/layout.tsx";
 import { LEAD_TABS, LeadList, LeadPage, NewLeadPage } from "./views/leads.tsx";
 import { APP_JS } from "./views/script.ts";
 import { SettingsPage } from "./views/settings.tsx";
@@ -100,7 +105,8 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
         defaultSrc: ["'none'"],
         styleSrc: ["'self'"],
         scriptSrc: ["'self'"],
-        connectSrc: ["'none'"],
+        // The assistant's streamed answer.
+        connectSrc: ["'self'"],
         imgSrc: ["'self'"],
         formAction: ["'self'"],
         frameAncestors: ["'none'"],
@@ -158,7 +164,13 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
     try {
       await next();
     } finally {
-      await deps.release?.();
+      const streaming = c.get("streaming");
+      if (!streaming) await deps.release?.();
+      else {
+        // The response is on its way while the work goes on: the database closes after it.
+        const closed = streaming.finally(() => deps.release?.());
+        if (deps.release) c.executionCtx.waitUntil(closed);
+      }
     }
   });
 
@@ -175,6 +187,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
   insightRoutes(app);
   outreachRoutes(app);
   crmRoutes(app);
+  inboundRoutes(app);
 
   // ---- Leads ---------------------------------------------------------------
 
@@ -257,15 +270,19 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
     const lead = await getLead(c.var.db, id);
     if (!lead) return c.notFound();
     const tab = z.enum(LEAD_TABS).catch("overview").parse(c.req.query("tab"));
-    const [score, drafts, sent, audit, pendingAudit, group, links] = await Promise.all([
-      latestScore(c.var.db, id),
-      leadDrafts(c.var.db, id),
-      leadMessages(c.var.db, id),
-      latestAudit(c.var.db, id),
-      auditPending(c.var.db, id),
-      getGroup(c.var.db, lead.company),
-      linksOf(c.var.db, id),
-    ]);
+    const [score, drafts, sent, audit, pendingAudit, group, links, threads, [qualification], leadCalls] =
+      await Promise.all([
+        latestScore(c.var.db, id),
+        leadDrafts(c.var.db, id),
+        leadMessages(c.var.db, id),
+        latestAudit(c.var.db, id),
+        auditPending(c.var.db, id),
+        getGroup(c.var.db, lead.company),
+        linksOf(c.var.db, id),
+        leadConversations(c.var.db, id),
+        c.var.db.select().from(qualifications).where(eq(qualifications.companyId, id)),
+        c.var.db.select().from(calls).where(eq(calls.companyId, id)).orderBy(desc(calls.startsAt)),
+      ]);
     const text = LEAD_DONE[c.req.query("added") ?? ""];
     return c.html(
       <LeadPage
@@ -278,6 +295,9 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
         score={score}
         drafts={drafts}
         messages={sent}
+        conversations={threads}
+        qualification={qualification ?? null}
+        calls={leadCalls}
         draftingBlockers={draftingBlockers(c.var.rt)}
         assistantEnabled={Boolean(env.ANTHROPIC_API_KEY)}
         crm={{ links, enabled: crmEnabled(c.var.rt), baseUrl: env.CRM_BASE_URL ?? null }}
@@ -498,7 +518,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
   });
 
   const suppressionForm = z.object({
-    kind: z.enum(SUPPRESSION_KINDS),
+    kind: z.enum(MANUAL_SUPPRESSION_KINDS),
     value: z.string().trim().min(1).max(254),
     reason: z.string().trim().min(1).max(200),
   });
@@ -672,29 +692,50 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
 
   // ---- Settings (read-only) -------------------------------------------------
 
-  app.get("/settings", (c) =>
-    c.html(
-      <SettingsPage
-        config={config}
-        environment={env.ENVIRONMENT}
-        authMode={env.AUTH_MODE}
-        outbound={env.OUTBOUND_ENABLED}
-        publicBaseUrl={env.PUBLIC_BASE_URL ?? null}
-        blockers={{ drafting: draftingBlockers(c.var.rt), sending: sendingBlockers(c.var.rt) }}
-        secrets={[
-          ["DATABASE_URL", Boolean(env.DATABASE_URL), "Postgres connection"],
-          ["SUPPRESSION_SECRET", Boolean(env.SUPPRESSION_SECRET), "Keys opt-out hashes. Never rotate."],
-          ["GOOGLE_API_KEY", Boolean(env.GOOGLE_API_KEY), "Places API (New) + PageSpeed Insights"],
-          ["ANTHROPIC_API_KEY", Boolean(env.ANTHROPIC_API_KEY), "Claude: score adjustment, drafts, assistant"],
-          ["SMTP_URL", Boolean(env.SMTP_URL), "Mailbox that sends the approved emails"],
-          ["CRM_API_TOKEN", Boolean(env.CRM_API_TOKEN), "Sends leads to the CRM and reads its changes"],
-          ["CRM_WEBHOOK_SECRET", Boolean(env.CRM_WEBHOOK_SECRET), "Checks the CRM's webhooks"],
-          ["CF_ACCESS_AUD", Boolean(env.CF_ACCESS_AUD), "Cloudflare Access audience (production auth)"],
-          ["BASIC_AUTH_PASSWORD", Boolean(env.BASIC_AUTH_PASSWORD), "Only for AUTH_MODE=basic"],
-        ]}
-      />,
-    ),
+  const settingsPage = (rt: Runtime, flash: FlashMessage = null) => (
+    <SettingsPage
+      flash={flash}
+      config={config}
+      environment={env.ENVIRONMENT}
+      authMode={env.AUTH_MODE}
+      outbound={env.OUTBOUND_ENABLED}
+      publicBaseUrl={env.PUBLIC_BASE_URL ?? null}
+      blockers={{
+        drafting: draftingBlockers(rt),
+        sending: sendingBlockers(rt),
+        bot: botBlockers(rt),
+        booking: bookingBlockers(rt),
+        notifications: notificationBlockers(rt),
+      }}
+      secrets={[
+        ["DATABASE_URL", Boolean(env.DATABASE_URL), "Postgres connection"],
+        ["SUPPRESSION_SECRET", Boolean(env.SUPPRESSION_SECRET), "Keys opt-out hashes. Never rotate."],
+        ["GOOGLE_API_KEY", Boolean(env.GOOGLE_API_KEY), "Places API (New) + PageSpeed Insights"],
+        [
+          "ANTHROPIC_API_KEY",
+          Boolean(env.ANTHROPIC_API_KEY),
+          "Claude: score adjustment, drafts, assistant, WhatsApp agent",
+        ],
+        ["SMTP_URL", Boolean(env.SMTP_URL), "Mailbox that sends the approved emails"],
+        ["CRM_API_TOKEN", Boolean(env.CRM_API_TOKEN), "Sends leads to the CRM and reads its changes"],
+        ["CRM_WEBHOOK_SECRET", Boolean(env.CRM_WEBHOOK_SECRET), "Checks the CRM's webhooks"],
+        ["WHATSAPP_ACCESS_TOKEN", Boolean(env.WHATSAPP_ACCESS_TOKEN), "Sends WhatsApp replies"],
+        ["WHATSAPP_APP_SECRET", Boolean(env.WHATSAPP_APP_SECRET), "Checks that a webhook comes from Meta"],
+        ["GOOGLE_CALENDAR_REFRESH_TOKEN", Boolean(env.GOOGLE_CALENDAR_REFRESH_TOKEN), "Books calls (Google)"],
+        ["CAL_API_KEY", Boolean(env.CAL_API_KEY), "Books calls (Cal.com)"],
+        ["TELEGRAM_BOT_TOKEN", Boolean(env.TELEGRAM_BOT_TOKEN), "Notifies you on Telegram"],
+        ["CF_ACCESS_AUD", Boolean(env.CF_ACCESS_AUD), "Cloudflare Access audience (production auth)"],
+        ["BASIC_AUTH_PASSWORD", Boolean(env.BASIC_AUTH_PASSWORD), "Only for AUTH_MODE=basic"],
+      ]}
+    />
   );
+
+  app.get("/settings", (c) => c.html(settingsPage(c.var.rt)));
+
+  app.post("/settings/test-notification", async (c) => {
+    const r = await sendTestNotice(c.var.rt);
+    return c.html(settingsPage(c.var.rt, { kind: r.ok ? "ok" : "error", text: r.text }));
+  });
 
   // ---- Errors --------------------------------------------------------------
 

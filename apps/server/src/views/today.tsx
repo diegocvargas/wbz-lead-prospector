@@ -1,6 +1,6 @@
 import type { todayData } from "../services/today.ts";
 import { DraftBacklogButton } from "./approvals.tsx";
-import { type FlashMessage, fmtDate, fmtUsd, Layout } from "./layout.tsx";
+import { type FlashMessage, fmtDate, fmtTime, fmtUsd, Layout } from "./layout.tsx";
 import { Blockers, EmptyState, Meter, PageHeader, TierBadge } from "./ui.tsx";
 
 export function TodayPage(p: { data: Awaited<ReturnType<typeof todayData>>; now: Date; flash?: FlashMessage }) {
@@ -42,6 +42,43 @@ export function TodayPage(p: { data: Awaited<ReturnType<typeof todayData>>; now:
         </a>
       </div>
       <div class="grid">
+        {d.waiting.length > 0 && (
+          <section class="card">
+            <h2>Waiting for you on WhatsApp</h2>
+            <ul class="plain">
+              {d.waiting.map((w) => (
+                <li>
+                  <a href={`/conversations/${w.id}`}>{w.name}</a>{" "}
+                  <span class="muted small">
+                    {fmtDate(w.since)}
+                    {w.reason && ` · ${w.reason}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        <section class="card">
+          <h2>Calls today</h2>
+          {d.todaysCalls.length === 0 ? (
+            <p class="muted">
+              None. <a href="/calls">All calls</a>
+            </p>
+          ) : (
+            <ul class="plain">
+              {d.todaysCalls.map(({ call, name }) => (
+                <li>
+                  <strong>{fmtTime(call.startsAt)}</strong> <a href={`/leads/${call.companyId}`}>{name}</a>{" "}
+                  {call.meetingUrl && (
+                    <a class="small" href={call.meetingUrl} rel="noreferrer">
+                      Join
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
         <section class="card">
           <h2>New tier A leads, last 7 days</h2>
           {d.topLeads.length === 0 ? (
@@ -64,7 +101,7 @@ export function TodayPage(p: { data: Awaited<ReturnType<typeof todayData>>; now:
         <section class="card">
           <h2>Replies</h2>
           {d.replies.length === 0 ? (
-            <p class="muted">None open. Mark a reply in the Outbox when it arrives.</p>
+            <p class="muted">None open. WhatsApp replies appear by themselves; mark an email reply in the Outbox.</p>
           ) : (
             <ul class="plain">
               {d.replies.map((r) => (

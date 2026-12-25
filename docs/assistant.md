@@ -6,8 +6,8 @@ It is a different bot from the WhatsApp qualifier, which talks to leads. This on
 
 ## Rules
 
-- **Read-only by default.** Tools that change something (stage, note, regenerate a draft) only return a *proposal*. The dashboard shows it as a confirm button, a normal POST with CSRF that goes through the same service code and audit log as a manual click.
-- **It never sends outbound** or approves drafts. That stays a human action in the Approval queue, per the spec's human-in-the-loop rule.
+- **Read-only by default.** Tools that change something (stage, note, regenerate a draft) only return a *proposal*. It is stored with the answer (`assistant_messages.proposals`), and the dashboard shows it, in full, as a confirm button, a normal POST with CSRF that goes through the same service code and audit log as a manual click.
+- **It never sends outbound**, approves drafts or proposes an opt-out (permanent, so never one click away). That stays a human action in the Approval queue, per the spec's human-in-the-loop rule.
 - **Tools, not SQL.** The model calls typed tools with Zod-validated arguments. There is no free-form query tool, and results are capped (for example, 50 rows).
 - Lead text inside tool results (site HTML, reviews, WhatsApp messages) is passed as quoted data. Answers are rendered escaped. See the prompt-injection row in [security.md](security.md).
 - Model from config (`models.assistant`, default Sonnet). The system prompt lives in `prompts/dashboard-assistant.md` and uses prompt caching. Tokens and cost go to the same usage log, with a daily cap.
@@ -19,7 +19,7 @@ It is a different bot from the WhatsApp qualifier, which talks to leads. This on
 | --- | --- | --- |
 | 0. Groundwork | Already planned: LLM client with cost logging, Zod output validation, audit log | M3 ✅ |
 | 1. Read-only assistant | `/assistant` page and a side panel on the lead page. Tools: `search_leads(filters)`, `get_lead(id)` (findings, scores, timeline), `list_drafts(status)`, `get_pipeline_counts()`. The answer renders on the server after a plain form POST (no JS needed). Fixture tests for each tool, plus an eval set of 15 typical questions | M3 ✅ (eval against the real model pending: needs an API key, `pnpm eval:assistant`) |
-| 2. Proposals and conversations | Tools `propose_stage_change`, `propose_note`, `propose_regenerate_draft(note)` returning confirm buttons. `summarize_conversation(lead_id)` for WhatsApp threads. Answers stream over SSE through `app.js` | M4 |
+| 2. Proposals and conversations | Tools `propose_stage_change`, `propose_note`, `propose_regenerate_draft(note)` returning confirm buttons. `summarize_conversation(lead_id)` for WhatsApp threads. Answers stream over SSE through `app.js` | M4 ✅ |
 | 3. Insights | `get_metrics(range, group_by)` and `get_costs(range)`. A "what should I do today?" answer built from the Today data. Optional: the same assistant in the Telegram bot, allowed only for Diego's chat id, read-only | M5 |
 | 4. Gamification hooks | The assistant can explain progress and suggest the next action that earns points (see [dashboard.md](dashboard.md#gamification-placeholder)) | M6 |
 

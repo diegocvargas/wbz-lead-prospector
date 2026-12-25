@@ -26,6 +26,7 @@ import {
   type DbOrTx,
   fieldSources,
   jobs,
+  qualifications,
   stageEvents,
   suppressions,
   type Tx,
@@ -271,7 +272,7 @@ async function optOutWanted(db: DbOrTx, externalRef: string): Promise<boolean> {
 }
 
 async function pushPayload(rt: Runtime, company: typeof companies.$inferSelect, version: Date) {
-  const [people, sources, score, audit] = await Promise.all([
+  const [people, sources, score, audit, [qualification]] = await Promise.all([
     rt.db.select().from(contacts).where(eq(contacts.companyId, company.id)).orderBy(contacts.createdAt),
     rt.db
       .select()
@@ -280,6 +281,7 @@ async function pushPayload(rt: Runtime, company: typeof companies.$inferSelect, 
       .orderBy(desc(fieldSources.collectedAt)),
     latestScore(rt.db, company.id),
     latestAudit(rt.db, company.id),
+    rt.db.select().from(qualifications).where(eq(qualifications.companyId, company.id)),
   ]);
   const base = rt.settings.env.PUBLIC_BASE_URL;
   return buildCrmPush({
@@ -288,6 +290,7 @@ async function pushPayload(rt: Runtime, company: typeof companies.$inferSelect, 
     sources,
     score,
     findings: audit?.findings ?? [],
+    qualification: qualification ?? null,
     prospectorUrl: base ? `${base}/leads/${company.id}` : null,
     occurredAt: version,
   });
@@ -576,7 +579,7 @@ async function checkOptOut(rt: Runtime, externalRef: string) {
 /** Add the CRM's opt-outs to the list, and opt out the leads that hold one of the values. */
 async function addCrmSuppressions(tx: Tx, rt: Runtime, items: CrmSuppression[]) {
   const secret = rt.settings.env.SUPPRESSION_SECRET;
-  const fresh: Record<SuppressionKind, string[]> = { email: [], phone: [], domain: [], cnpj: [] };
+  const fresh: Record<SuppressionKind, string[]> = { email: [], phone: [], domain: [], cnpj: [], whatsapp: [] };
   for (const item of items) {
     const kind = CRM_SUPPRESSION_KIND[item.type];
     if (!kind) continue;

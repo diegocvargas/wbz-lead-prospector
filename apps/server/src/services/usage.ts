@@ -1,5 +1,5 @@
 import { startOfDaySP } from "@wbz/core";
-import { campaigns, companies, type DbOrTx, llmCalls } from "@wbz/db";
+import { campaigns, companies, type DbOrTx, llmCalls, waMessages } from "@wbz/db";
 import { desc, eq, gte, sql } from "drizzle-orm";
 
 const DAYS = 30;
@@ -10,7 +10,7 @@ export async function usageReport(db: DbOrTx, now: Date) {
   const since = new Date(today.getTime() - (DAYS - 1) * 86_400_000);
   const usd = sql<number>`coalesce(sum(${llmCalls.costUsd}), 0)::float8`;
   const day = sql<string>`to_char(${llmCalls.createdAt} at time zone 'America/Sao_Paulo', 'YYYY-MM-DD')`;
-  const [byDay, byPurpose, perCampaign, recent] = await Promise.all([
+  const [byDay, byPurpose, perCampaign, recent, whatsappMessages] = await Promise.all([
     db.select({ day, usd }).from(llmCalls).where(gte(llmCalls.createdAt, since)).groupBy(day),
     db
       .select({
@@ -46,6 +46,7 @@ export async function usageReport(db: DbOrTx, now: Date) {
       .leftJoin(companies, eq(companies.id, llmCalls.companyId))
       .orderBy(desc(llmCalls.createdAt))
       .limit(50),
+    db.$count(waMessages, gte(waMessages.sentAt, since)),
   ]);
   const map = new Map(byDay.map((d) => [d.day, d.usd]));
   const days = Array.from({ length: DAYS }, (_, i) => {
@@ -60,5 +61,6 @@ export async function usageReport(db: DbOrTx, now: Date) {
     byPurpose,
     perCampaign,
     recent,
+    whatsappMessages,
   };
 }

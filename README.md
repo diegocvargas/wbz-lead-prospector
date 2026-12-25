@@ -4,7 +4,7 @@ Lead generation and qualification for Webcraftz. The full spec is in [CLAUDE.md]
 
 Plans and decisions: [dashboard](docs/dashboard.md), [assistant](docs/assistant.md), [security baseline](docs/security.md), [portfolio and future product](docs/productization.md), [ADRs](docs/decisions/). The "Source of truth" table in CLAUDE.md says which file owns which fact.
 
-**Status: M3** — import, dedupe and LGPD tools (M1), Google Places discovery and website audit (M2), plus scoring, first-message drafts, the approval queue, email sending with opt-out, cost tracking and a read-only assistant (M3). Next: the WhatsApp agent and calendar booking (M4).
+**Status: M4** — import, dedupe and LGPD tools (M1), Google Places discovery and website audit (M2), scoring, first-message drafts, the approval queue, email sending with opt-out, cost tracking and an assistant (M3), plus the WhatsApp agent, call booking, reminders and notifications (M4). Next: Instagram, CNPJ data, follow-ups, digest, metrics and the public demo (M5).
 
 ## Layout
 
@@ -15,7 +15,7 @@ packages/db/      Drizzle schema, SQL migrations, DB clients (node-postgres loca
 prompts/          LLM prompts, loaded at runtime (bundled as text on Workers)
 ```
 
-Inside `apps/server/src/services/`: `discovery.ts` (campaigns, Places pages), `audit.ts` (website audit), `google.ts` (Places, PageSpeed, cache, budget), `jobs.ts` (queue), `prune.ts` (retention), `scoring.ts`, `drafts.ts` (writing and the approval queue), `outbox.ts` (sending), `suppression.ts` (opt-outs), `crm.ts` (connection to the CRM), `llm.ts` (every Claude call, budgets and cost log), `assistant.ts`. Pure rules live in `packages/core/src/`: `ssrf.ts`, `html-audit.ts`, `findings.ts`, `places.ts`, `reviews.ts`.
+Inside `apps/server/src/services/`: `discovery.ts` (campaigns, Places pages), `audit.ts` (website audit), `google.ts` (Places, PageSpeed, cache, budget), `jobs.ts` (queue), `prune.ts` (retention), `scoring.ts`, `drafts.ts` (writing and the approval queue), `outbox.ts` (sending), `suppression.ts` (opt-outs), `crm.ts` (connection to the CRM), `conversations.ts` (WhatsApp inbox), `wa-agent.ts` (the bot), `wa-outbox.ts` (every WhatsApp message), `calendar.ts` and `calls.ts` (booking and reminders), `notify.ts`, `llm.ts` (every Claude call, budgets and cost log), `assistant.ts`. Pure rules live in `packages/core/src/`: `ssrf.ts`, `html-audit.ts`, `findings.ts`, `places.ts`, `reviews.ts`.
 
 ## Run locally
 
@@ -26,7 +26,7 @@ pnpm install
 cp .env.example .env              # then set SUPPRESSION_SECRET: openssl rand -hex 32
 pnpm db:up                        # Postgres in Docker on 127.0.0.1:${POSTGRES_PORT} (default 5432)
 pnpm db:migrate
-pnpm db:seed                      # optional: 20 fake leads (.test domains, no phone numbers)
+pnpm db:seed                      # optional: 20 fake leads (.test domains, no phone numbers) and 2 fake conversations
 pnpm dev                          # http://127.0.0.1:8787
 ```
 
@@ -120,6 +120,59 @@ Read [ADR-0007](docs/decisions/0007-email-over-smtp.md) before choosing a mailbo
 
 To try it without real email: `docker compose --profile mail up -d`, `SMTP_URL=smtp://localhost:1025`, and read the messages at http://localhost:8025.
 
+## How the WhatsApp agent works (M4)
+
+1. A lead opens the `wa.me` link of a message and writes. **The app never writes first**: only an incoming message creates a conversation.
+2. The `[ref:...]` code, or the phone, finds the lead. Someone unknown becomes a new lead with source `whatsapp`. The lead moves to `replied`, and everything waiting to be sent to it is cancelled.
+3. The bot (`prompts/whatsapp-agent.md`) answers with the audit findings as context, asks one question at a time and saves what it learns. A real pain, a service that fits and a near timeline (or the decision maker) make the lead `qualified`.
+4. It offers free times from your calendar and books the call: `call_booked`, an event with a meeting link, and reminders 24h and 1h before. The lead can move or cancel the call in the chat.
+5. **You take over** in `/conversations` with a button, or just by answering. The bot also hands over by itself when it should ([ADR-0010](docs/decisions/0010-whatsapp-agent.md)).
+6. "Pare", "sair" and similar opt the lead out at once and for good.
+
+You are told about new contacts, qualified leads, calls, handoffs and problems on Telegram or by email. `/calls` lists the calls and records what came out of them.
+
+### Turn on WhatsApp
+
+You need a phone number that can be registered on the Cloud API, and the app online with a public `https` address.
+
+1. At [developers.facebook.com](https://developers.facebook.com/apps) create a **Business** app, add **WhatsApp**, and register the number in **API Setup**. Copy the **Phone number ID**.
+2. In Meta Business Settings create a **system user**, give it the app and the WhatsApp account, and generate a token that does not expire with `whatsapp_business_messaging`. That is `WHATSAPP_ACCESS_TOKEN`.
+3. `WHATSAPP_APP_SECRET` is in the app's **Settings → Basic**. `WHATSAPP_VERIFY_TOKEN` is any random text: `openssl rand -hex 24`.
+4. Set the four variables, `ANTHROPIC_API_KEY` and `brand.whatsappNumber`, and restart.
+5. With Cloudflare Access, the path `/webhooks/*` needs a **Bypass / Everyone** policy. The signature protects it.
+6. In the app's **WhatsApp → Configuration**, set the callback URL to `<PUBLIC_BASE_URL>/webhooks/whatsapp`, paste the verify token, and subscribe to **messages**.
+7. Set `OUTBOUND_ENABLED=true`, write to the number from your own phone and have a full conversation, up to a booked call, before any lead does.
+
+**Reminder template** (for reminders outside the 24h window). In WhatsApp Manager create a **Utility** template in Portuguese (BR), for example named `lembrete_conversa`, with this body and one quick reply button, `Remarcar`:
+
+> Oi! Passando para lembrar da nossa conversa: {{1}} (horário de Brasília). O link é {{2}}. Se precisar mudar o horário, é só tocar no botão.
+
+Once approved: `"whatsapp":{"reminderTemplate":{"name":"lembrete_conversa"}}` in `APP_CONFIG`. Without it, those reminders are not sent.
+
+**Cases.** The bot shows only what is in `portfolio`: `"portfolio":[{"service":"website","title":"...","description":"...","url":"https://..."}]`. Services are `website`, `ecommerce` and `automation`.
+
+**Cost.** Meta charges for each message sent, inside the 24h window too, since October 2026 (check the [current price](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing/non-template-messages/)). The bot has its own Claude cap, `llm.agentDailyBudgetUsd` (US$2 a day). Usage shows both.
+
+### Turn on booking
+
+**Google Calendar** (recommended, [ADR-0011](docs/decisions/0011-call-booking.md)):
+
+1. In Google Cloud, enable the **Google Calendar API** and create an OAuth client of type **Desktop app**.
+2. In the OAuth consent screen, add your account and press **Publish app**. While it is in "Testing", the token stops working after 7 days.
+3. Put `GOOGLE_CALENDAR_CLIENT_ID` and `GOOGLE_CALENDAR_CLIENT_SECRET` in `.env`, run `pnpm calendar:auth`, open the link and sign in. It prints `GOOGLE_CALENDAR_REFRESH_TOKEN`.
+4. Set `"booking":{"provider":"google"}` in `APP_CONFIG`. Days, hours, length, notice and buffer are there too.
+
+**Cal.com**: create an event type and an API key, then set `CAL_API_KEY` and `"booking":{"provider":"cal","calEventTypeId":123}`. The email field of the event type must be optional, because the lead may not give one.
+
+Without either, the bot asks which times suit the lead and hands over to you.
+
+### Turn on notifications
+
+- **Telegram**: create a bot with [@BotFather](https://t.me/BotFather), send it any message, and read your chat id at `https://api.telegram.org/bot<token>/getUpdates`. Set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` and `"notifications":{"channel":"telegram"}`.
+- **Email**: `"notifications":{"channel":"email","email":"you@example.com"}`. It uses the mailbox of `SMTP_URL`.
+
+Press **Send a test** in Settings. `notifications.events` chooses what you hear about. Notifications carry the business name, a reason and a link, never the conversation.
+
 ### Google API key and cost
 
 Create one key in Google Cloud with **Places API (New)** and **PageSpeed Insights API** enabled, restricted to those two APIs (and to your server's IP if it is fixed). Set it as `GOOGLE_API_KEY`. Without it, campaigns can be created but not run, and audits skip PageSpeed and reviews.
@@ -159,11 +212,15 @@ Non-secret tunables live in `packages/core/src/config.ts` with defaults: model n
 | `APP_CONFIG` | Optional JSON overrides, see above. |
 | `GOOGLE_API_KEY` | Optional. One key restricted to Places API (New) + PageSpeed Insights. Without it, discovery is off. |
 | `ANTHROPIC_API_KEY` | Optional. Without it, scoring uses rules only, and drafts and the assistant are off. |
-| `OUTBOUND_ENABLED` | Kill switch, default `false`. No email leaves unless it is `true`. |
+| `OUTBOUND_ENABLED` | Kill switch, default `false`. No email or WhatsApp message leaves unless it is `true`. |
 | `SMTP_URL` | Optional. Mailbox for approved emails (`smtps://user:password@host:465`). A secret. |
+| `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | Optional, all four together. Without them, `/webhooks/whatsapp` does not exist. |
+| `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET`, `GOOGLE_CALENDAR_REFRESH_TOKEN` | Optional, together. Booking on Google Calendar. |
+| `CAL_API_KEY` | Optional. Booking on Cal.com. |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Optional, together. Notifications to you. |
 | `CRM_BASE_URL`, `CRM_API_TOKEN` | Optional, together. Origin of the CRM (`https` in production) and its API token. |
 | `CRM_WEBHOOK_SECRET` | Optional. Signing secret of the CRM's webhook. Without it, `/webhooks/crm` does not exist. |
-| `PUBLIC_BASE_URL` | Origin of the opt-out links. Required to send; `https` in production. |
+| `PUBLIC_BASE_URL` | Origin of the opt-out links and of the links in notifications. Required to send; `https` in production. |
 
 The app validates its env at startup and refuses to run half-configured. For example, it rejects production without auth, a short secret, or Access mode without its settings.
 
@@ -179,19 +236,20 @@ The app validates its env at startup and refuses to run half-configured. For exa
    npx wrangler secret put CF_ACCESS_AUD
    npx wrangler secret put GOOGLE_API_KEY
    npx wrangler secret put ANTHROPIC_API_KEY   # optional
-   npx wrangler secret put SMTP_URL            # optional
+   npx wrangler secret put SMTP_URL            # optional; the WhatsApp, calendar, Telegram and CRM secrets too
    npx wrangler queues create wbz-jobs
+   npx wrangler queues create wbz-live
    pnpm deploy
    ```
 4. Turn off the `workers.dev` route or leave it: requests without a valid Access JWT get 401 either way.
 
 Hyperdrive can replace the Neon WebSocket pool later; `wrangler.toml` has the binding commented out.
 
-`wrangler.toml` binds the `JOBS` queue (producer and consumer) and two cron triggers: every minute (job sweep) and 06:00 UTC (retention). The audit parses HTML, which needs more CPU than the Workers Free plan's 10 ms per invocation, so production needs **Workers Paid** (US$5/month). Locally, `pnpm dev` runs jobs in-process with the same sweep and retention schedule, at no cost.
+`wrangler.toml` binds the `JOBS` queue, a second one for urgent work (`JOBS_LIVE`: WhatsApp replies and notifications, which must not wait behind audits) and two cron triggers: every minute (job sweep) and 06:00 UTC (retention). The audit parses HTML, which needs more CPU than the Workers Free plan's 10 ms per invocation, so production needs **Workers Paid** (US$5/month). Locally, `pnpm dev` runs jobs in-process with the same sweep and retention schedule, at no cost.
 
 ## Security and privacy notes
 
-- **Auth fails closed.** In production the Worker verifies the Cloudflare Access JWT (signature via Access JWKS, issuer, audience), not just its presence. Only `/healthz`, the opt-out links (`/o/*`, signed token) and `/webhooks/crm` (signed body) are public.
+- **Auth fails closed.** In production the Worker verifies the Cloudflare Access JWT (signature via Access JWKS, issuer, audience), not just its presence. Only `/healthz`, the opt-out links (`/o/*`, signed token) and `/webhooks/*` (signed body) are public.
 - **CSRF**: form posts must come from the same origin (Hono `csrf`). Every page is server-rendered with escaped output. A strict CSP (`default-src 'none'`, no inline scripts or styles) is set, along with `frame-ancestors 'none'`, `Cache-Control: no-store` and HSTS in production.
 - **Inputs**: Zod-validated forms and query strings. Request size limits are 64 KB, or 5 MB plus 5,000 rows for imports. Malformed ids return 404, and only `http(s)` URLs are stored or linked.
 - **SSRF**: the audit fetcher only reaches public addresses (checked after DNS and on every redirect). Residual risk: the runtime resolves DNS again when connecting, so DNS rebinding is not fully covered; on Workers outbound traffic cannot reach a private network anyway.

@@ -1,12 +1,15 @@
 import { PLATFORMS, STAGES, TIERS } from "@wbz/core";
 import type {
   audits,
+  calls,
   companies,
   contacts,
+  conversations,
   fieldSources,
   findings,
   importRows,
   messages,
+  qualifications,
   scores,
   stageEvents,
 } from "@wbz/db";
@@ -14,6 +17,7 @@ import type { CrmLink } from "../services/crm-links.ts";
 import type { Draft } from "../services/drafts.ts";
 import { AskForm } from "./assistant.tsx";
 import { CrmCard } from "./crm.tsx";
+import { QualificationTab } from "./inbound.tsx";
 import { Flash, fmtDate, fmtNumber, Layout } from "./layout.tsx";
 import { DraftsTab, ScoresTab } from "./lead-outreach.tsx";
 import { Badge, EmptyState, FilterBar, KeysetPager, PageHeader, TierBadge } from "./ui.tsx";
@@ -151,7 +155,7 @@ export function LeadList(p: LeadListProps) {
   );
 }
 
-export const LEAD_TABS = ["overview", "audit", "scores", "drafts"] as const;
+export const LEAD_TABS = ["overview", "audit", "scores", "drafts", "qualification"] as const;
 
 export interface LeadPageProps {
   company: Company;
@@ -165,6 +169,9 @@ export interface LeadPageProps {
   score: typeof scores.$inferSelect | null;
   drafts: Draft[];
   messages: (typeof messages.$inferSelect)[];
+  conversations: (typeof conversations.$inferSelect)[];
+  qualification: typeof qualifications.$inferSelect | null;
+  calls: (typeof calls.$inferSelect)[];
   draftingBlockers: string[];
   assistantEnabled: boolean;
   crm: { links: CrmLink[]; enabled: boolean; baseUrl: string | null };
@@ -214,6 +221,8 @@ export function LeadPage(p: LeadPageProps) {
             <AuditTab {...p} />
           ) : p.tab === "scores" ? (
             <ScoresTab leadId={c.id} score={p.score} audited={Boolean(p.audit)} optedOut={c.stage === "opted_out"} />
+          ) : p.tab === "qualification" ? (
+            <QualificationTab qualification={p.qualification} conversations={p.conversations} calls={p.calls} />
           ) : p.tab === "drafts" ? (
             <DraftsTab
               leadId={c.id}
@@ -236,7 +245,13 @@ export function LeadPage(p: LeadPageProps) {
   );
 }
 
-const TAB_LABEL = { overview: "Overview", audit: "Audit", scores: "Scores", drafts: "Drafts" } as const;
+const TAB_LABEL = {
+  overview: "Overview",
+  audit: "Audit",
+  scores: "Scores",
+  drafts: "Drafts",
+  qualification: "Qualification",
+} as const;
 
 function Overview(p: LeadPageProps) {
   const c = p.company;

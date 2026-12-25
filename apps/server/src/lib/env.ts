@@ -1,6 +1,12 @@
 import { type AppConfig, loadAppConfig } from "@wbz/core";
 import { z } from "zod";
 
+const TOGETHER = [
+  ["WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_ACCESS_TOKEN", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN"],
+  ["GOOGLE_CALENDAR_CLIENT_ID", "GOOGLE_CALENDAR_CLIENT_SECRET", "GOOGLE_CALENDAR_REFRESH_TOKEN"],
+  ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"],
+] as const;
+
 const envSchema = z
   .object({
     DATABASE_URL: z.string().min(1),
@@ -41,8 +47,38 @@ const envSchema = z
     CRM_API_TOKEN: z.string().min(20, "CRM_API_TOKEN looks too short").optional(),
     /** Signing secret of the CRM's webhook (whsec_...). Without it /webhooks/crm answers 404. */
     CRM_WEBHOOK_SECRET: z.string().min(32, "CRM_WEBHOOK_SECRET must be at least 32 characters").optional(),
+    /** WhatsApp Cloud API. All four together turn the WhatsApp side on. */
+    WHATSAPP_PHONE_NUMBER_ID: z
+      .string()
+      .regex(/^\d{5,30}$/, "must be the numeric phone number id")
+      .optional(),
+    WHATSAPP_ACCESS_TOKEN: z.string().min(20, "WHATSAPP_ACCESS_TOKEN looks too short").optional(),
+    /** The Meta app's secret: checks that a webhook really comes from Meta. */
+    WHATSAPP_APP_SECRET: z.string().min(16, "WHATSAPP_APP_SECRET looks too short").optional(),
+    /** Any random text; the same one is typed in Meta's webhook form. */
+    WHATSAPP_VERIFY_TOKEN: z.string().min(16, "WHATSAPP_VERIFY_TOKEN must be at least 16 characters").optional(),
+    /** Booking with Google Calendar. `pnpm calendar:auth` prints the refresh token. */
+    GOOGLE_CALENDAR_CLIENT_ID: z.string().min(10).optional(),
+    GOOGLE_CALENDAR_CLIENT_SECRET: z.string().min(10).optional(),
+    GOOGLE_CALENDAR_REFRESH_TOKEN: z.string().min(20).optional(),
+    /** Booking with Cal.com. */
+    CAL_API_KEY: z.string().min(10).optional(),
+    TELEGRAM_BOT_TOKEN: z
+      .string()
+      .regex(/^\d+:[\w-]{20,}$/, "must look like 123456:ABC...")
+      .optional(),
+    TELEGRAM_CHAT_ID: z
+      .string()
+      .regex(/^-?\d+$/, "must be numeric")
+      .optional(),
   })
   .superRefine((env, ctx) => {
+    for (const group of TOGETHER) {
+      const set = group.filter((k) => env[k]);
+      if (set.length && set.length < group.length) {
+        ctx.addIssue({ code: "custom", message: `${group.join(", ")} go together` });
+      }
+    }
     if (Boolean(env.CRM_BASE_URL) !== Boolean(env.CRM_API_TOKEN)) {
       ctx.addIssue({ code: "custom", message: "CRM_BASE_URL and CRM_API_TOKEN go together" });
     }

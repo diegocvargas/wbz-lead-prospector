@@ -1,7 +1,9 @@
 import { CONTACTABLE_STAGES, hashSuppressionKey, type SuppressionKey, suppressionHashes } from "@wbz/core";
 import {
+  calls,
   companies,
   contacts,
+  conversations,
   type Db,
   type DbOrTx,
   drafts,
@@ -10,10 +12,12 @@ import {
   stageEvents,
   suppressions,
   type Tx,
+  waMessages,
 } from "@wbz/db";
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, or, sql } from "drizzle-orm";
 import type { OptOutToken } from "../lib/optout-token.ts";
 import { logAction } from "./audit-log.ts";
+import { queueCalendarRemoval } from "./calendar.ts";
 import { queueCrmOptOuts, queueCrmSuppressions } from "./crm-links.ts";
 
 type Company = typeof companies.$inferSelect;
@@ -27,10 +31,13 @@ export async function groupMembers(db: DbOrTx, company: { id: string; groupId: s
     .where(or(eq(companies.id, head), eq(companies.groupId, head)));
 }
 
-async function keysOf(db: DbOrTx, members: Company[]): Promise<SuppressionKey[]> {
+/** Every value that identifies these leads, their contacts and the people who wrote for them on WhatsApp. */
+export async function keysOf(db: DbOrTx, members: Company[]): Promise<SuppressionKey[]> {
   const ids = members.map((m) => m.id);
   const people = ids.length ? await db.select().from(contacts).where(inArray(contacts.companyId, ids)) : [];
+  const threads = ids.length ? await db.select().from(conversations).where(inArray(conversations.companyId, ids)) : [];
   const raw = [
+    ...threads.flatMap(threadKeys),
     ...members.flatMap((m) => [
       { kind: "email" as const, value: m.email },
       { kind: "phone" as const, value: m.phoneE164 },
@@ -43,6 +50,22 @@ async function keysOf(db: DbOrTx, members: Company[]): Promise<SuppressionKey[]>
     ]),
   ];
   return raw.filter((k): k is SuppressionKey => Boolean(k.value));
+}
+
+const threadKeys = (c: { phoneE164: string | null; waUserId: string | null }) => [
+  { kind: "phone" as const, value: c.phoneE164 },
+  { kind: "whatsapp" as const, value: c.waUserId },
+];
+
+/** Did this person opt out, or the lead they write for? Checked before every WhatsApp message. */
+export async function conversationSuppressed(
+  db: DbOrTx,
+  conv: { companyId: string; phoneE164: string | null; waUserId: string | null },
+  secret: string,
+): Promise<boolean> {
+  const [company] = await db.select().from(companies).where(eq(companies.id, conv.companyId));
+  if (!company || company.stage === "opted_out") return true;
+  return isSuppressed(db, company, secret);
 }
 
 /** Is any of these values on the opt-out list, whether it was added here or read from the CRM? */
@@ -113,6 +136,7 @@ export async function optOutLead(
     .for("update");
   const moved = locked.filter((m) => m.stage !== "opted_out");
   await stopOutreach(tx, ids, "the lead opted out");
+  await closeConversations(tx, ids);
   if (!opts.fromCrm && (added || moved.length)) await queueCrmSuppressions(tx, keys);
   for (const m of moved) {
     await tx.update(companies).set({ stage: "opted_out" }).where(eq(companies.id, m.id));
@@ -141,6 +165,42 @@ export async function stopOutreach(tx: DbOrTx, companyIds: string[], reason: str
     .update(messages)
     .set({ status: "cancelled", statusReason: reason })
     .where(and(inArray(messages.companyId, companyIds), eq(messages.status, "queued")));
+}
+
+/** After an opt-out: the bot stops, nothing queued leaves, and upcoming calls come off the calendar. */
+async function closeConversations(tx: Tx, companyIds: string[]) {
+  const threads = await tx
+    .update(conversations)
+    .set({ mode: "human", handoffReason: "opted out" })
+    .where(inArray(conversations.companyId, companyIds))
+    .returning({ id: conversations.id });
+  if (threads.length) {
+    await tx
+      .update(waMessages)
+      .set({ status: "cancelled", error: "the lead opted out" })
+      .where(
+        and(
+          inArray(
+            waMessages.conversationId,
+            threads.map((t) => t.id),
+          ),
+          eq(waMessages.status, "queued"),
+          eq(waMessages.farewell, false),
+        ),
+      );
+  }
+  const upcoming = await tx
+    .update(calls)
+    .set({ status: "cancelled", note: "The lead opted out" })
+    .where(
+      and(
+        inArray(calls.companyId, companyIds),
+        inArray(calls.status, ["pending", "booked"]),
+        gt(calls.startsAt, new Date()),
+      ),
+    )
+    .returning();
+  for (const c of upcoming) if (c.externalId) await queueCalendarRemoval(tx, c.provider, c.externalId);
 }
 
 /** The person clicked the link in an email. Works even if the lead was deleted or merged since. */

@@ -4,6 +4,7 @@ export const PROMPT_FILES = {
   outreach: "outreach-draft.md",
   reviewSummary: "review-summary.md",
   assistant: "dashboard-assistant.md",
+  whatsapp: "whatsapp-agent.md",
 } as const;
 
 export type PromptName = keyof typeof PROMPT_FILES;

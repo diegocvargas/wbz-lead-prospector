@@ -1,6 +1,7 @@
 import {
   CONTACTABLE_STAGES,
   hashSuppressionKey,
+  type MANUAL_SUPPRESSION_KINDS,
   normalizeCnpj,
   normalizeEmail,
   normalizePhone,
@@ -13,10 +14,12 @@ import {
   assistantChats,
   assistantMessages,
   audits,
+  calls,
   campaignCompanies,
   campaigns,
   companies,
   contacts,
+  conversations,
   crmLinks,
   type Db,
   type DbOrTx,
@@ -26,15 +29,18 @@ import {
   findings,
   importRows,
   messages,
+  qualifications,
   scores,
   stageEvents,
   suppressions,
+  waMessages,
 } from "@wbz/db";
 import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { sha256Hex } from "../lib/hash.ts";
 import { logAction } from "./audit-log.ts";
+import { queueCalendarRemoval } from "./calendar.ts";
 import { queueCrmOptOuts, queueCrmSuppressions } from "./crm-links.ts";
-import { optOutLead, stopOutreach } from "./suppression.ts";
+import { keysOf, optOutLead, stopOutreach } from "./suppression.ts";
 
 export interface LeadFilters {
   q?: string | undefined;
@@ -172,18 +178,44 @@ export async function changeStage(db: Db, id: string, to: Stage, note: string | 
   });
 }
 
+/** A line on the lead's timeline. */
+export async function addNote(db: Db, id: string, note: string): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [c] = await tx.select({ stage: companies.stage }).from(companies).where(eq(companies.id, id)).for("update");
+    if (!c) return false;
+    await tx.insert(stageEvents).values({ companyId: id, fromStage: c.stage, toStage: c.stage, actor: "user", note });
+    return true;
+  });
+}
+
 /** Everything stored about one lead, for an LGPD access request. */
 export async function exportLead(db: DbOrTx, id: string) {
   const lead = await getLead(db, id);
   if (!lead) return null;
-  const [auditRows, findingRows, scoreRows, draftRows, messageRows, crmRows] = await Promise.all([
-    db.select().from(audits).where(eq(audits.companyId, id)).orderBy(desc(audits.finishedAt)),
-    db.select().from(findings).where(eq(findings.companyId, id)),
-    db.select().from(scores).where(eq(scores.companyId, id)).orderBy(desc(scores.createdAt)),
-    db.select().from(drafts).where(eq(drafts.companyId, id)).orderBy(desc(drafts.createdAt)),
-    db.select().from(messages).where(eq(messages.companyId, id)).orderBy(desc(messages.createdAt)),
-    db.select().from(crmLinks).where(eq(crmLinks.companyId, id)),
-  ]);
+  const [auditRows, findingRows, scoreRows, draftRows, messageRows, crmRows, threads, qualification, callRows] =
+    await Promise.all([
+      db.select().from(audits).where(eq(audits.companyId, id)).orderBy(desc(audits.finishedAt)),
+      db.select().from(findings).where(eq(findings.companyId, id)),
+      db.select().from(scores).where(eq(scores.companyId, id)).orderBy(desc(scores.createdAt)),
+      db.select().from(drafts).where(eq(drafts.companyId, id)).orderBy(desc(drafts.createdAt)),
+      db.select().from(messages).where(eq(messages.companyId, id)).orderBy(desc(messages.createdAt)),
+      db.select().from(crmLinks).where(eq(crmLinks.companyId, id)),
+      db.select().from(conversations).where(eq(conversations.companyId, id)),
+      db.select().from(qualifications).where(eq(qualifications.companyId, id)),
+      db.select().from(calls).where(eq(calls.companyId, id)).orderBy(desc(calls.startsAt)),
+    ]);
+  const chat = threads.length
+    ? await db
+        .select()
+        .from(waMessages)
+        .where(
+          inArray(
+            waMessages.conversationId,
+            threads.map((t) => t.id),
+          ),
+        )
+        .orderBy(asc(waMessages.seq))
+    : [];
   await logAction(db, "lead.export", { type: "lead", id });
   return {
     exportedAt: new Date().toISOString(),
@@ -194,6 +226,9 @@ export async function exportLead(db: DbOrTx, id: string) {
     drafts: draftRows,
     messages: messageRows,
     crm: crmRows,
+    conversations: threads.map((t) => ({ ...t, messages: chat.filter((m) => m.conversationId === t.id) })),
+    qualification: qualification[0] ?? null,
+    calls: callRows,
   };
 }
 
@@ -212,17 +247,7 @@ export async function deleteLead(
     const [company] = await tx.select().from(companies).where(eq(companies.id, id)).for("update");
     if (!company) return false;
     if (opts.suppress) {
-      const people = await tx.select().from(contacts).where(eq(contacts.companyId, id));
-      const keys = [
-        { kind: "email" as const, value: company.email },
-        { kind: "phone" as const, value: company.phoneE164 },
-        { kind: "domain" as const, value: company.domain },
-        { kind: "cnpj" as const, value: company.cnpj },
-        ...people.flatMap((p) => [
-          { kind: "email" as const, value: p.email },
-          { kind: "phone" as const, value: p.phoneE164 },
-        ]),
-      ].filter((k): k is { kind: typeof k.kind; value: string } => Boolean(k.value));
+      const keys = await keysOf(tx, [company]);
       for (const key of keys) {
         await tx
           .insert(suppressions)
@@ -241,6 +266,10 @@ export async function deleteLead(
         tx,
         links.filter((l) => !l.optedOutAt).map((l) => l.externalRef),
       );
+    }
+    // The calendar's events carry the lead's name, past ones too.
+    for (const c of await tx.select().from(calls).where(eq(calls.companyId, id))) {
+      if (c.externalId) await queueCalendarRemoval(tx, c.provider, c.externalId);
     }
     await tx.delete(importRows).where(eq(importRows.companyId, id));
     // Cached Places data for this business (audits, findings, sources and campaign links cascade).
@@ -289,7 +318,7 @@ export type AddSuppressionResult = { ok: true; optedOut: number } | { ok: false;
  */
 export async function addSuppression(
   db: Db,
-  input: { kind: "email" | "phone" | "domain" | "cnpj"; value: string; reason: string },
+  input: { kind: (typeof MANUAL_SUPPRESSION_KINDS)[number]; value: string; reason: string },
   secret: string,
 ): Promise<AddSuppressionResult> {
   const value =
@@ -319,6 +348,13 @@ export async function addSuppression(
     const viaContacts = contactColumn
       ? (await tx.select({ id: contacts.companyId }).from(contacts).where(eq(contactColumn, value))).map((r) => r.id)
       : [];
+    if (input.kind === "phone") {
+      const threads = await tx
+        .select({ id: conversations.companyId })
+        .from(conversations)
+        .where(eq(conversations.phoneE164, value));
+      viaContacts.push(...threads.map((t) => t.id));
+    }
     const hits = await tx
       .select({ id: companies.id })
       .from(companies)
@@ -438,6 +474,12 @@ export async function mergeCandidate(db: Db, candidateId: string, secret: string
     // Its scores go with it, but what was written or sent to it is history the kept lead needs.
     await tx.update(drafts).set({ companyId: keepId }).where(eq(drafts.companyId, dropId));
     await tx.update(messages).set({ companyId: keepId }).where(eq(messages.companyId, dropId));
+    await tx.update(conversations).set({ companyId: keepId }).where(eq(conversations.companyId, dropId));
+    await tx.update(calls).set({ companyId: keepId }).where(eq(calls.companyId, dropId));
+    const [known] = await tx.select().from(qualifications).where(eq(qualifications.companyId, keepId));
+    if (!known) {
+      await tx.update(qualifications).set({ companyId: keepId }).where(eq(qualifications.companyId, dropId));
+    }
     // The CRM keeps knowing the dropped lead by its old id, so its updates and opt-outs still find the kept one.
     await tx.update(crmLinks).set({ companyId: keepId }).where(eq(crmLinks.companyId, dropId));
     // Branches of the dropped lead now belong to the kept one (and the kept one cannot point at itself).
