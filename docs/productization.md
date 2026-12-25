@@ -13,9 +13,9 @@ Decision: [ADR-0002](decisions/0002-single-tenant-per-client.md). Each client ge
 5. **Everything an instance needs is in the repo.** Migrations, `wrangler.toml` with no hardcoded IDs (use env), `.env.example`, a seed script and the README deploy steps. Standing up an instance is a checklist, not tribal knowledge.
 6. **Demo data generator** (`pnpm db:seed`) grows with each milestone. It already exists for M1. It feeds tests, screenshots and the public demo.
 
-## The portfolio piece (M5)
+## The portfolio piece (M5 ✅, not published yet)
 
-- Public demo per [ADR-0003](decisions/0003-demo-separate-deployment.md): its own Worker and database, seeded fake data, read-only, no outbound secrets.
+- Public demo (`ENVIRONMENT=demo`, README) per [ADR-0003](decisions/0003-demo-separate-deployment.md): its own Worker and database, seeded fake data, read-only, no outbound secrets.
 - A short case-study page on webcraftz.com.br that embeds the demo: problem, approach (rules first, LLM second; human in the loop; LGPD), screenshots and metrics. Use real aggregate numbers only if Diego chooses to publish them.
 - The repo stays private. The demo shows the product, not the code.
 

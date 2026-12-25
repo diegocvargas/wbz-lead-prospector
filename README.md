@@ -4,7 +4,7 @@ Lead generation and qualification for Webcraftz. The full spec is in [CLAUDE.md]
 
 Plans and decisions: [dashboard](docs/dashboard.md), [assistant](docs/assistant.md), [security baseline](docs/security.md), [portfolio and future product](docs/productization.md), [ADRs](docs/decisions/). The "Source of truth" table in CLAUDE.md says which file owns which fact.
 
-**Status: M4** — import, dedupe and LGPD tools (M1), Google Places discovery and website audit (M2), scoring, first-message drafts, the approval queue, email sending with opt-out, cost tracking and an assistant (M3), plus the WhatsApp agent, call booking, reminders and notifications (M4). Next: Instagram, CNPJ data, follow-ups, digest, metrics and the public demo (M5).
+**Status: M5** — import, dedupe and LGPD tools (M1), Google Places discovery and website audit (M2), scoring, first-message drafts, the approval queue, email sending with opt-out, cost tracking and an assistant (M3), plus the WhatsApp agent, call booking, reminders and notifications (M4), and Instagram, CNPJ data, follow-ups, reading of replies, the daily digest, metrics and the public demo (M5). Next: gamification (M6), when its details are decided.
 
 ## Layout
 
@@ -15,7 +15,7 @@ packages/db/      Drizzle schema, SQL migrations, DB clients (node-postgres loca
 prompts/          LLM prompts, loaded at runtime (bundled as text on Workers)
 ```
 
-Inside `apps/server/src/services/`: `discovery.ts` (campaigns, Places pages), `audit.ts` (website audit), `google.ts` (Places, PageSpeed, cache, budget), `jobs.ts` (queue), `prune.ts` (retention), `scoring.ts`, `drafts.ts` (writing and the approval queue), `outbox.ts` (sending), `suppression.ts` (opt-outs), `crm.ts` (connection to the CRM), `conversations.ts` (WhatsApp inbox), `wa-agent.ts` (the bot), `wa-outbox.ts` (every WhatsApp message), `calendar.ts` and `calls.ts` (booking and reminders), `notify.ts`, `llm.ts` (every Claude call, budgets and cost log), `assistant.ts`. Pure rules live in `packages/core/src/`: `ssrf.ts`, `html-audit.ts`, `findings.ts`, `places.ts`, `reviews.ts`.
+Inside `apps/server/src/services/`: `discovery.ts` (campaigns, Places pages), `audit.ts` (website audit), `google.ts` (Places, PageSpeed, cache, budget), `jobs.ts` (queue), `prune.ts` (retention), `scoring.ts`, `drafts.ts` (writing and the approval queue), `outbox.ts` (sending), `suppression.ts` (opt-outs), `crm.ts` (connection to the CRM), `conversations.ts` (WhatsApp inbox), `wa-agent.ts` (the bot), `wa-outbox.ts` (every WhatsApp message), `calendar.ts` and `calls.ts` (booking and reminders), `notify.ts`, `llm.ts` (every Claude call, budgets and cost log), `assistant.ts`, `instagram.ts`, `cnpj.ts`, `follow-ups.ts`, `mailbox.ts` (replies and bounces), `digest.ts`, `metrics.ts`, `demo-seed.ts`, `tick.ts` (what runs every minute). Pure rules live in `packages/core/src/`: `ssrf.ts`, `html-audit.ts`, `findings.ts`, `places.ts`, `reviews.ts`.
 
 ## Run locally
 
@@ -99,14 +99,14 @@ Name similarity uses pg_trgm's algorithm. `packages/core/src/similarity.ts` reim
 2. **Draft**: tier A and B leads get a first message per channel they have (email, Instagram DM, LinkedIn note), in two versions with different angles. Only the group's main lead gets drafts. Code checks every text: length, the `wa.me` link with the lead's `[ref:...]` code, no other link except your site, and a warning for any number that is not in the lead's data. A failed check goes back to the model once and is then shown to you.
 3. **Approve** (`/approvals`): `A` approve, `E` edit, `R` reject with a reason, `G` regenerate with a note, `J`/`K` next and previous. Your reasons and notes are shown to the model in later drafts.
 4. **Send**: an approved email waits in the **Outbox**. Right before it leaves, the app checks again the kill switch, the opt-out list (the whole group), the text, the sending window (weekdays 9h to 18h, São Paulo), the gap (4 min) and the daily cap (20). DMs and LinkedIn notes are never sent by the app: copy the text, send it yourself and press **I sent it**.
-5. **Replies and bounces** are marked by hand in the Outbox for now. A reply or an opt-out cancels everything else waiting for that lead.
+5. **Replies and bounces** are read from the mailbox when `IMAP_URL` is set, and otherwise marked by hand in the Outbox. A reply or an opt-out cancels everything else waiting for that lead.
 6. **Opt-out**: every email ends with an opt-out line and link (`/o/<signed token>`), and carries the one-click headers of RFC 8058.
 
 ### Turn on drafting
 
 Set `ANTHROPIC_API_KEY` and `brand.whatsappNumber` (in `APP_CONFIG`), restart, then use the **Backlog** card on Today to score and draft the leads audited before M3. Default caps are US$3 a day and US$5 per campaign ([ADR-0008](docs/decisions/0008-claude-budgets.md)); set a monthly limit in the Anthropic Console too.
 
-`ANTHROPIC_API_KEY=... pnpm eval:assistant` runs 15 typical questions against the real model on the **test** database. It costs a few cents.
+`ANTHROPIC_API_KEY=... pnpm eval:assistant` runs 19 typical questions against the real model on the **test** database. It costs a few cents.
 
 ### Turn on sending
 
@@ -173,6 +173,69 @@ Without either, the bot asks which times suit the lead and hands over to you.
 
 Press **Send a test** in Settings. `notifications.events` chooses what you hear about. Notifications carry the business name, a reason and a link, never the conversation.
 
+## Instagram, CNPJ, follow-ups, digest and metrics (M5)
+
+Each part is off until its settings exist, and the rest works without it.
+
+### Turn on Instagram
+
+Uses only Meta's official Business Discovery ([ADR-0012](docs/decisions/0012-instagram-business-discovery.md)). It reads public business and creator profiles.
+
+1. Your Instagram must be a **professional** account (Business or Creator) linked to a **Facebook Page**.
+2. In the Meta app used for WhatsApp (or a new Business app), add **Instagram → API setup with Facebook login**.
+3. In Meta Business Settings, give the system user the Page and the app, and generate a token that does not expire with `instagram_basic`, `instagram_manage_insights`, `pages_read_engagement` and `pages_show_list`. That is `INSTAGRAM_ACCESS_TOKEN`. For accounts that are not yours, Meta may ask for App Review of these permissions; it says so with a permission error.
+4. In the [Graph API Explorer](https://developers.facebook.com/tools/explorer/), `me/accounts?fields=instagram_business_account` shows the id for `INSTAGRAM_USER_ID` (a number, not the handle).
+
+New audits then read the profile found on the lead's site. The **Audit** tab of a lead adds a handle or reads one again.
+
+### Import CNPJ data
+
+On `/cnpj` create a selection (niche, CNAE codes, cities), download one month of the [open data](https://www.gov.br/receitafederal/dados) into a folder, and run it on your computer, with `DATABASE_URL` pointing at the app's database:
+
+```sh
+pnpm cnpj:import C:/Downloads/2026-12        # the folder's name says the month, or use --month=2026-12
+```
+
+Sole traders and MEIs are left out, because their data is personal ([ADR-0013](docs/decisions/0013-cnpj-import.md)). It also fills in age, size and activity of the leads whose CNPJ is known.
+
+### Turn on reading replies
+
+Set `IMAP_URL=imaps://user:password@imap.example.com:993` (URL-encode the user and password) for the mailbox that gets the replies: `brand.replyTo`, or `brand.senderEmail` without one. Every 5 minutes the app marks replies, bounces and requests to stop. It changes nothing in the mailbox and stores no text ([ADR-0014](docs/decisions/0014-follow-ups-and-mailbox.md)). Settings shows whether the last read worked.
+
+### Follow-ups
+
+On day 4 and day 10 after the first message, a lead that did not answer gets a new draft in the **Approval queue**, never a message by itself. A reply, a bounce, an opt-out or a stage you changed ends the sequence. `"outreach":{"followUps":{"days":[]}}` in `APP_CONFIG` turns them off.
+
+### Daily digest
+
+At 8:00 (São Paulo) you get today's calls, who is waiting, new replies, drafts to review, new A leads and problems, on the channel of [Turn on notifications](#turn-on-notifications). `notifications.digestHour` changes the hour, and leaving `daily_digest` out of `notifications.events` turns it off. Reaching a budget cap is told right away.
+
+### Metrics
+
+`/metrics` shows the funnel, reply rate by niche, channel, version and follow-up, calls per week and cost per qualified lead. [ADR-0015](docs/decisions/0015-metrics-definitions.md) says how each number is counted. The assistant answers from the same numbers.
+
+### Public demo
+
+`ENVIRONMENT=demo` runs the same app read-only, with invented data, for the portfolio ([ADR-0003](docs/decisions/0003-demo-separate-deployment.md)). It needs **a database of its own** and refuses to start with any key set. To see it locally:
+
+```sh
+docker compose exec postgres createdb -U postgres prospector_demo
+```
+
+Then point `DATABASE_URL` at `prospector_demo`, set `ENVIRONMENT=demo`, `AUTH_MODE=none`, `OUTBOUND_ENABLED=false` and `SUPPRESSION_SECRET` in `.env`, comment out every key and `PUBLIC_BASE_URL` if it names the real app, and run `pnpm db:migrate`, `pnpm db:seed --demo` and `pnpm dev`. The data renews itself every day.
+
+To publish it: create a second Neon project, migrate it, then from `apps/server`:
+
+```sh
+npx wrangler secret put DATABASE_URL --env demo        # the demo's database, never the real one
+npx wrangler secret put SUPPRESSION_SECRET --env demo  # a new one
+npx wrangler deploy --env demo
+```
+
+The data appears after the first night. To have it at once, run `pnpm db:seed --demo` with the demo's `DATABASE_URL`.
+
+Give the Worker the hostname `demo.<your domain>`, with no Cloudflare Access in front. The page that embeds it uses `<iframe src="https://demo.<your domain>/" title="...">`, and must be on the site in `brand.websiteUrl`.
+
 ### Google API key and cost
 
 Create one key in Google Cloud with **Places API (New)** and **PageSpeed Insights API** enabled, restricted to those two APIs (and to your server's IP if it is fixed). Set it as `GOOGLE_API_KEY`. Without it, campaigns can be created but not run, and audits skip PageSpeed and reviews.
@@ -205,8 +268,8 @@ Non-secret tunables live in `packages/core/src/config.ts` with defaults: model n
 | --- | --- |
 | `DATABASE_URL` | Postgres URL. On Workers it must be a Neon URL (WebSocket pool, so transactions work). |
 | `SUPPRESSION_SECRET` | 32+ chars. Keys the opt-out hashes. **Never rotate it**: rotating orphans every existing opt-out. |
-| `ENVIRONMENT` | `development`, `test` or `production` (default). |
-| `AUTH_MODE` | `access` (default), `basic`, or `none` (development only). |
+| `ENVIRONMENT` | `development`, `test`, `production` (default) or `demo` (public, read-only, invented data, no keys). |
+| `AUTH_MODE` | `access` (default), `basic`, or `none` (development and the demo only). |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | Cloudflare Access team domain and application audience tag. |
 | `BASIC_AUTH_USER`, `BASIC_AUTH_PASSWORD` | For `AUTH_MODE=basic` (password 12+ chars). |
 | `APP_CONFIG` | Optional JSON overrides, see above. |
@@ -214,6 +277,8 @@ Non-secret tunables live in `packages/core/src/config.ts` with defaults: model n
 | `ANTHROPIC_API_KEY` | Optional. Without it, scoring uses rules only, and drafts and the assistant are off. |
 | `OUTBOUND_ENABLED` | Kill switch, default `false`. No email or WhatsApp message leaves unless it is `true`. |
 | `SMTP_URL` | Optional. Mailbox for approved emails (`smtps://user:password@host:465`). A secret. |
+| `IMAP_URL` | Optional. The same mailbox, to read replies and bounces (`imaps://user:password@host:993`). A secret. |
+| `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID` | Optional, together. Reads public business profiles through Business Discovery. |
 | `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | Optional, all four together. Without them, `/webhooks/whatsapp` does not exist. |
 | `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET`, `GOOGLE_CALENDAR_REFRESH_TOKEN` | Optional, together. Booking on Google Calendar. |
 | `CAL_API_KEY` | Optional. Booking on Cal.com. |
@@ -236,7 +301,7 @@ The app validates its env at startup and refuses to run half-configured. For exa
    npx wrangler secret put CF_ACCESS_AUD
    npx wrangler secret put GOOGLE_API_KEY
    npx wrangler secret put ANTHROPIC_API_KEY   # optional
-   npx wrangler secret put SMTP_URL            # optional; the WhatsApp, calendar, Telegram and CRM secrets too
+   npx wrangler secret put SMTP_URL            # optional; the IMAP, Instagram, WhatsApp, calendar, Telegram and CRM secrets too
    npx wrangler queues create wbz-jobs
    npx wrangler queues create wbz-live
    pnpm deploy
@@ -245,7 +310,7 @@ The app validates its env at startup and refuses to run half-configured. For exa
 
 Hyperdrive can replace the Neon WebSocket pool later; `wrangler.toml` has the binding commented out.
 
-`wrangler.toml` binds the `JOBS` queue, a second one for urgent work (`JOBS_LIVE`: WhatsApp replies and notifications, which must not wait behind audits) and two cron triggers: every minute (job sweep) and 06:00 UTC (retention). The audit parses HTML, which needs more CPU than the Workers Free plan's 10 ms per invocation, so production needs **Workers Paid** (US$5/month). Locally, `pnpm dev` runs jobs in-process with the same sweep and retention schedule, at no cost.
+`wrangler.toml` binds the `JOBS` queue, a second one for urgent work (`JOBS_LIVE`: WhatsApp replies and notifications, which must not wait behind audits) and two cron triggers: every minute (job sweep, mailbox, follow-ups, digest) and 06:00 UTC (retention). The audit parses HTML, which needs more CPU than the Workers Free plan's 10 ms per invocation, so production needs **Workers Paid** (US$5/month). Locally, `pnpm dev` runs jobs in-process with the same sweep and retention schedule, at no cost.
 
 ## Security and privacy notes
 

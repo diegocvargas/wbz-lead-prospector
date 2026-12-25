@@ -4,7 +4,8 @@ compatibility_date = "2026-10-01"
 compatibility_flags = ["nodejs_compat"]
 
 # Non-secret settings. Secrets go in with `wrangler secret put`:
-#   DATABASE_URL, SUPPRESSION_SECRET, CF_ACCESS_AUD, GOOGLE_API_KEY, ANTHROPIC_API_KEY, SMTP_URL,
+#   DATABASE_URL, SUPPRESSION_SECRET, CF_ACCESS_AUD, GOOGLE_API_KEY, ANTHROPIC_API_KEY, SMTP_URL, IMAP_URL,
+#   INSTAGRAM_ACCESS_TOKEN,
 #   WHATSAPP_ACCESS_TOKEN, WHATSAPP_APP_SECRET, WHATSAPP_VERIFY_TOKEN, GOOGLE_CALENDAR_CLIENT_SECRET,
 #   GOOGLE_CALENDAR_REFRESH_TOKEN, CAL_API_KEY, TELEGRAM_BOT_TOKEN,
 #   CRM_API_TOKEN, CRM_WEBHOOK_SECRET (and BASIC_AUTH_* if used)
@@ -19,6 +20,7 @@ OUTBOUND_ENABLED = "false"
 
 # WhatsApp Cloud API number (its three secrets go in as secrets). Its webhook path /webhooks/* must bypass Access (README).
 # WHATSAPP_PHONE_NUMBER_ID = "123456789012345"
+# INSTAGRAM_USER_ID = "17841400000000000"
 # GOOGLE_CALENDAR_CLIENT_ID = "....apps.googleusercontent.com"
 # TELEGRAM_CHAT_ID = "123456789"
 
@@ -61,6 +63,17 @@ max_batch_size = 1
 max_batch_timeout = 0
 max_retries = 0
 
-# Every minute: re-send due jobs and recover stuck ones. 06:00 UTC (03:00 São Paulo): data retention.
+# Every minute: re-send due jobs, recover stuck ones, read replies, ask for follow-ups, send the digest. 06:00 UTC (03:00 São Paulo): data retention.
 [triggers]
 crons = ["* * * * *", "0 6 * * *"]
+
+# Public demo (ADR-0003): `wrangler deploy --env demo` makes a second Worker, wbz-prospector-demo.
+# Its only secrets are DATABASE_URL (a database of its own) and SUPPRESSION_SECRET. Any other key stops it from starting.
+[env.demo.vars]
+ENVIRONMENT = "demo"
+AUTH_MODE = "none"
+OUTBOUND_ENABLED = "false"
+
+# No queues: nothing runs there. The first run after midnight (São Paulo) renews the data.
+[env.demo.triggers]
+crons = ["5 3 * * *"]
