@@ -46,6 +46,8 @@ export const JOB_KINDS = [
   "score_lead",
   "draft_outreach",
   "send_email",
+  "crm_push",
+  "crm_opt_out",
 ] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 

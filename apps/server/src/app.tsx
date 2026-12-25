@@ -22,11 +22,14 @@ import { authMiddleware } from "./lib/auth.ts";
 import { parseTable } from "./lib/csv.ts";
 import type { Settings } from "./lib/env.ts";
 import { logError, logPath, requestLog } from "./lib/log.ts";
+import { crmRoutes } from "./routes/crm.tsx";
 import { insightRoutes } from "./routes/insights.tsx";
 import { optOutRoutes } from "./routes/opt-out.tsx";
 import { outreachRoutes } from "./routes/outreach.tsx";
 import { type AppEnv, type AppIo, definedOnly, idParam, nonEmpty, type ResolveDeps } from "./routes/shared.ts";
+import { webhookRoutes } from "./routes/webhooks.ts";
 import { latestAudit } from "./services/audit.ts";
+import { crmEnabled, linksOf } from "./services/crm.ts";
 import {
   createCampaign,
   getCampaign,
@@ -83,6 +86,7 @@ const LEAD_DONE: Record<string, string> = {
   audit: "Audit queued. Refresh in a minute to see the findings.",
   score: "Scoring queued. Refresh in a minute.",
   drafts: "Drafts are being written. Refresh in a minute.",
+  crm: "On its way to the CRM. Refresh in a minute.",
 };
 
 export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
@@ -128,6 +132,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
   });
 
   optOutRoutes(app, settings, resolve);
+  webhookRoutes(app, settings, resolve);
 
   // Everything registered below needs auth.
   app.use(authMiddleware(env));
@@ -169,6 +174,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
 
   insightRoutes(app);
   outreachRoutes(app);
+  crmRoutes(app);
 
   // ---- Leads ---------------------------------------------------------------
 
@@ -251,13 +257,14 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
     const lead = await getLead(c.var.db, id);
     if (!lead) return c.notFound();
     const tab = z.enum(LEAD_TABS).catch("overview").parse(c.req.query("tab"));
-    const [score, drafts, sent, audit, pendingAudit, group] = await Promise.all([
+    const [score, drafts, sent, audit, pendingAudit, group, links] = await Promise.all([
       latestScore(c.var.db, id),
       leadDrafts(c.var.db, id),
       leadMessages(c.var.db, id),
       latestAudit(c.var.db, id),
       auditPending(c.var.db, id),
       getGroup(c.var.db, lead.company),
+      linksOf(c.var.db, id),
     ]);
     const text = LEAD_DONE[c.req.query("added") ?? ""];
     return c.html(
@@ -273,6 +280,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
         messages={sent}
         draftingBlockers={draftingBlockers(c.var.rt)}
         assistantEnabled={Boolean(env.ANTHROPIC_API_KEY)}
+        crm={{ links, enabled: crmEnabled(c.var.rt), baseUrl: env.CRM_BASE_URL ?? null }}
       />,
     );
   });
@@ -679,6 +687,8 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
           ["GOOGLE_API_KEY", Boolean(env.GOOGLE_API_KEY), "Places API (New) + PageSpeed Insights"],
           ["ANTHROPIC_API_KEY", Boolean(env.ANTHROPIC_API_KEY), "Claude: score adjustment, drafts, assistant"],
           ["SMTP_URL", Boolean(env.SMTP_URL), "Mailbox that sends the approved emails"],
+          ["CRM_API_TOKEN", Boolean(env.CRM_API_TOKEN), "Sends leads to the CRM and reads its changes"],
+          ["CRM_WEBHOOK_SECRET", Boolean(env.CRM_WEBHOOK_SECRET), "Checks the CRM's webhooks"],
           ["CF_ACCESS_AUD", Boolean(env.CF_ACCESS_AUD), "Cloudflare Access audience (production auth)"],
           ["BASIC_AUTH_PASSWORD", Boolean(env.BASIC_AUTH_PASSWORD), "Only for AUTH_MODE=basic"],
         ]}

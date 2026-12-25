@@ -18,6 +18,24 @@ export function suppressionKeysFor(
   return keys;
 }
 
+/** SHA-256 of the lowercased value: how the CRM shares its opt-outs (wbzcrm docs/api.md, rule 6). */
+export async function crmSuppressionHash(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value.trim().toLowerCase()));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Every hash under which an opt-out of this value may be stored. An opt-out
+ * read from the CRM arrives as a plain SHA-256, never the value, so it is
+ * stored as the keyed hash of that SHA-256. Always check with this one.
+ */
+export async function suppressionHashes(key: SuppressionKey, secret: string): Promise<string[]> {
+  return Promise.all([
+    hashSuppressionKey(key, secret),
+    hashSuppressionKey({ kind: key.kind, value: await crmSuppressionHash(key.value) }, secret),
+  ]);
+}
+
 /**
  * Keyed hash (HMAC-SHA256) of a suppression value. Opt-outs must outlive the
  * deleted lead (LGPD), but a plain SHA-256 of a phone number is trivially

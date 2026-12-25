@@ -33,8 +33,22 @@ const envSchema = z
       .url({ protocol: /^https?$/ })
       .transform((v) => new URL(v).origin)
       .optional(),
+    /** Origin of the CRM (wbzcrm), e.g. https://crm.example.com. With CRM_API_TOKEN, turns the connection on. */
+    CRM_BASE_URL: z
+      .url({ protocol: /^https?$/ })
+      .transform((v) => new URL(v).origin)
+      .optional(),
+    CRM_API_TOKEN: z.string().min(20, "CRM_API_TOKEN looks too short").optional(),
+    /** Signing secret of the CRM's webhook (whsec_...). Without it /webhooks/crm answers 404. */
+    CRM_WEBHOOK_SECRET: z.string().min(32, "CRM_WEBHOOK_SECRET must be at least 32 characters").optional(),
   })
   .superRefine((env, ctx) => {
+    if (Boolean(env.CRM_BASE_URL) !== Boolean(env.CRM_API_TOKEN)) {
+      ctx.addIssue({ code: "custom", message: "CRM_BASE_URL and CRM_API_TOKEN go together" });
+    }
+    if (env.ENVIRONMENT === "production" && env.CRM_BASE_URL?.startsWith("http://")) {
+      ctx.addIssue({ code: "custom", message: "CRM_BASE_URL must be https in production" });
+    }
     if (env.AUTH_MODE === "none" && env.ENVIRONMENT === "production") {
       ctx.addIssue({ code: "custom", message: "AUTH_MODE=none is not allowed in production" });
     }

@@ -1,18 +1,20 @@
-import { CONTACTABLE_STAGES, hashSuppressionKey, type SuppressionKey } from "@wbz/core";
+import { CONTACTABLE_STAGES, hashSuppressionKey, type SuppressionKey, suppressionHashes } from "@wbz/core";
 import {
   companies,
   contacts,
   type Db,
   type DbOrTx,
   drafts,
+  jobs,
   messages,
   stageEvents,
   suppressions,
   type Tx,
 } from "@wbz/db";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { OptOutToken } from "../lib/optout-token.ts";
 import { logAction } from "./audit-log.ts";
+import { queueCrmOptOuts } from "./crm-links.ts";
 
 type Company = typeof companies.$inferSelect;
 
@@ -43,6 +45,23 @@ async function keysOf(db: DbOrTx, members: Company[]): Promise<SuppressionKey[]>
   return raw.filter((k): k is SuppressionKey => Boolean(k.value));
 }
 
+/** Is any of these values on the opt-out list, whether it was added here or read from the CRM? */
+export async function onSuppressionList(db: DbOrTx, keys: SuppressionKey[], secret: string): Promise<boolean> {
+  const hashes = (await Promise.all(keys.map((k) => suppressionHashes(k, secret)))).flat();
+  if (!hashes.length) return false;
+  const [hit] = await db
+    .select({ id: suppressions.id })
+    .from(suppressions)
+    .where(inArray(suppressions.valueHash, hashes))
+    .limit(1);
+  return Boolean(hit);
+}
+
+/** The same check for a lead with its contacts and branches, whatever its stage. */
+export async function isSuppressed(db: DbOrTx, company: Company, secret: string): Promise<boolean> {
+  return onSuppressionList(db, await keysOf(db, await groupMembers(db, company)), secret);
+}
+
 export type Contactable = { ok: true } | { ok: false; reason: string };
 
 /**
@@ -53,14 +72,8 @@ export type Contactable = { ok: true } | { ok: false; reason: string };
 export async function checkContactable(db: DbOrTx, company: Company, secret: string): Promise<Contactable> {
   const members = await groupMembers(db, company);
   if (members.some((m) => m.stage === "opted_out")) return { ok: false, reason: "the lead opted out" };
-  const hashes = await Promise.all((await keysOf(db, members)).map((k) => hashSuppressionKey(k, secret)));
-  if (hashes.length) {
-    const [hit] = await db
-      .select({ id: suppressions.id })
-      .from(suppressions)
-      .where(inArray(suppressions.valueHash, hashes))
-      .limit(1);
-    if (hit) return { ok: false, reason: "on the opt-out list" };
+  if (await onSuppressionList(db, await keysOf(db, members), secret)) {
+    return { ok: false, reason: "on the opt-out list" };
   }
   if (!CONTACTABLE_STAGES.includes(company.stage))
     return { ok: false, reason: `the lead is already "${company.stage}"` };
@@ -130,6 +143,27 @@ export async function optOutByToken(db: Db, token: OptOutToken, secret: string) 
   const reason = `clicked the opt-out link (${token.channel})`;
   await db.transaction(async (tx) => {
     await tx.insert(suppressions).values({ kind: "email", valueHash: token.emailHash, reason }).onConflictDoNothing();
-    await optOutLead(tx, token.companyId, { secret, reason, actor: "system" });
+    const opts = { secret, reason, actor: "system" as const };
+    const [company] = await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, token.companyId));
+    if (company) {
+      await optOutLead(tx, company.id, opts);
+      return;
+    }
+    // Merged since: the lead that was kept has the messages, so it is found by who received them.
+    const sent = await tx
+      .selectDistinct({ companyId: messages.companyId, recipient: messages.recipient })
+      .from(messages)
+      .where(eq(messages.channel, "email"));
+    for (const m of sent) {
+      const hash = await hashSuppressionKey({ kind: "email", value: m.recipient }, secret);
+      if (hash === token.emailHash) await optOutLead(tx, m.companyId, opts);
+    }
+    // Deleted since: the CRM may still have it.
+    const [pushed] = await tx
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(eq(jobs.kind, "crm_push"), sql`${jobs.payload}->>'externalRef' = ${token.companyId}`))
+      .limit(1);
+    if (pushed) await queueCrmOptOuts(tx, [token.companyId]);
   });
 }

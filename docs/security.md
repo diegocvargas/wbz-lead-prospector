@@ -14,10 +14,12 @@ The system holds business contact data (LGPD), API keys that cost money, and a W
 | Area | Control | Status |
 | --- | --- | --- |
 | **Auth** | Cloudflare Access JWT verified in the app (signature, issuer, audience). Fails closed. Basic auth only for local or staging | M1 ✅ |
-| **Public routes** | Only `/healthz`, `/webhooks/*` and `/o/*` (opt-out links) are public. Each one has its own check: webhook signature or signed token. Bypass Access only for those paths, and add a test that every other route returns 401 without auth | `/o/*` M3 ✅, webhooks M4 |
+| **Public routes** | Only `/healthz`, `/webhooks/*` and `/o/*` (opt-out links) are public. Each one has its own check: webhook signature or signed token. Bypass Access only for those paths, and add a test that every other route returns 401 without auth | `/o/*` M3 ✅, `/webhooks/crm` ✅, WhatsApp M4 |
 | **Browser** | Strict CSP (no inline script or style), CSRF origin check, `frame-ancestors 'none'`, HSTS, `no-store` | M1 ✅ |
 | **Input** | Zod on every form, query, webhook body, env var and LLM output. Body size limits | M1 ✅, continues |
 | **Webhooks** | WhatsApp: verify `X-Hub-Signature-256` with a timing-safe compare on the raw body, return 200 fast, dedupe by message id, enqueue. Reject replays older than 5 minutes when the payload has a timestamp | M4 |
+| **CRM webhook** | `X-Wbz-Signature`: HMAC over the time and the raw body, compared in constant time, refused when more than 5 minutes off. 16 KB limit. Repeats and late deliveries change nothing. It can move a lead to four stages, opt it out, or erase it ([ADR-0009](decisions/0009-crm-connection.md)) | ✅ |
+| **CRM API calls** | Token only in env, redirects never followed, 15 s timeout, answers checked with Zod, errors kept without response text | ✅ |
 | **Opt-out links** | HMAC-signed token (lead id, channel and the hash of the address), no expiry, one click, no login. A GET never opts out, because mail scanners follow links: the page posts by script or button, and mail clients post directly (RFC 8058). Works even if the lead was deleted | M3 ✅ |
 | **SSRF (website audit)** | The audit fetches URLs from untrusted sources. Allow only `http(s)` on ports 80 and 443. Resolve DNS and block private, loopback, link-local and metadata ranges (also after each redirect). At most 5 redirects, 10s timeout, 2 MB body cap, no cookies. Fixture tests for each rule. Residual: DNS rebinding between check and connect (see README) | M2 ✅ |
 | **Untrusted text into LLMs** | Website HTML, reviews, Instagram bios and WhatsApp messages can carry prompt injection. Wrap them as quoted data in prompts. Agent tools are scoped to the current lead id on the server, not by what the model passes. Tools that change state validate their arguments. The model can't send first-contact outbound (drafts only) or change stage outside the allowed transitions | M3 ✅ (scoring, drafts, assistant), M4 |
@@ -26,7 +28,7 @@ The system holds business contact data (LGPD), API keys that cost money, and a W
 | **Secrets** | Only in env and Wrangler secrets. Validated at startup. Never logged. Keys restricted by API and referrer or IP where the provider allows it (Google key: Places and PageSpeed only). One key per environment. Never rotate `SUPPRESSION_SECRET`; rotate the others yearly or on any leak | M1 ✅, per key |
 | **Logs** | No bodies at info level. Phones and emails masked. No query strings. Request id on every line | M1 ✅ |
 | **Audit log** | Who did what: approvals, edits, sends, deletes, exports, opt-outs, config changes. Append-only table. `stage_events` already covers stages | M3 ✅ |
-| **Rate limits** | Per-IP limit on public routes. Per-provider token bucket on outgoing API calls, with response caching | Places/PageSpeed M2 ✅, `/o/*` M3 ✅, webhooks M4 |
+| **Rate limits** | Per-IP limit on public routes. Per-provider token bucket on outgoing API calls, with response caching | Places/PageSpeed M2 ✅, `/o/*` M3 ✅, `/webhooks/crm` ✅, WhatsApp M4 |
 | **Budget caps** | Per-campaign caps for Places and Claude, checked before the call, not after | M2 ✅, M3 ✅ ([ADR-0008](decisions/0008-claude-budgets.md)) |
 | **Dependencies** | Dependabot, `pnpm audit` in CI, lockfile frozen. New dependency only with a stated reason | M1 ✅ |
 | **CI and repo** | Least-privilege workflow permissions (`contents: read`). Branch protection on `main` (PR plus green CI). GitHub secret scanning and push protection on. Actions pinned to a major version | Turn on in GitHub settings now |

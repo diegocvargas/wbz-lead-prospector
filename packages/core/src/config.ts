@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { scoringConfigSchema } from "./scoring-config.ts";
-import { TIERS } from "./stages.ts";
+import { STAGES, TIERS } from "./stages.ts";
 
 /**
  * Tunables that are not secrets. Everything has a sane default so the app
@@ -105,6 +105,18 @@ export const appConfigSchema = z.object({
     .object({
       maxToolRounds: z.number().int().min(1).max(12).default(6),
       retentionDays: z.number().int().positive().default(90),
+    })
+    .prefault({}),
+  /** Connection to the CRM (wbzcrm). Off until CRM_BASE_URL and CRM_API_TOKEN are set. */
+  crm: z
+    .object({
+      /** Leads in these stages go to the CRM by themselves. Others only when sent by hand. */
+      autoPushStages: z
+        .array(z.enum(STAGES).exclude(["opted_out"]))
+        .default(["replied", "qualified", "call_booked", "proposal_sent", "won"]),
+      /** How often to read opt-outs and deal changes from the CRM, in case a webhook was missed. */
+      pullMinutes: z.number().int().positive().default(10),
+      timeoutMs: z.number().int().positive().default(15_000),
     })
     .prefault({}),
   dedupe: z

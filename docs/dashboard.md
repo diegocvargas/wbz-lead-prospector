@@ -34,6 +34,7 @@ Stack decision: [ADR-0001](decisions/0001-server-rendered-dashboard.md) (server-
 | **Outbox** | Approved emails with status and daily count against the limit; DMs and LinkedIn notes to copy and send by hand; mark replied, bounced or opted out | M3 ✅ |
 | **Usage and costs** | LLM tokens and cost per call, campaign, and day, plus budget caps and how much is left | M3 ✅ |
 | **Today** (home) | New A-tier leads, drafts waiting, replies, today's calls. Same data as the 8:00 digest | M3 ✅ (calls in M4, digest in M5) |
+| **CRM** | Connection status and test, sync now, leads that are stuck (possible duplicate, refused, unreachable). A card on the lead page sends the lead and shows its deal | ✅ |
 | **Conversations** | WhatsApp inbox: transcript, bot active or paused, handoff reason, take over or resume the bot, 24h window countdown | M4 |
 | Lead page: Qualification | Budget, timeline, decision maker, pain, interest, booked call | M4 |
 | **Calls** | Upcoming and past calls, reschedule link, outcome (proposal, won, lost) | M4 |
@@ -53,7 +54,7 @@ Prospecting:  Campaigns · Leads · Import · Duplicates
 Outreach:     Approval queue · Outbox
 Inbound:      Conversations · Calls
 Insights:     Metrics · Usage and costs · Assistant
-System:       Jobs · Opt-outs · Settings
+System:       CRM · Jobs · Opt-outs · Settings
 ```
 
 Sections appear when their milestone ships. There are no placeholder links.

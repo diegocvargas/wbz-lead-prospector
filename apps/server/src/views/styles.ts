@@ -55,7 +55,7 @@ button.danger { background:var(--err); border-color:var(--err); }
 .badge.created { background:#e8f5ec; } .badge.merged { background:#eef2f7; } .badge.review { background:#fff4e5; } .badge.suppressed, .badge.invalid { background:#fdecea; }
 label.check { flex-direction:row; gap:6px; align-items:center; color:var(--fg); font-size:14px; margin:6px 0; }
 textarea.short { min-height:80px; font-family:inherit; }
-dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 16px; margin:0; } dt { color:var(--muted); }
+dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 16px; margin:0; } dt { color:var(--muted); } dd { min-width:0; overflow-wrap:anywhere; }
 .pager { display:flex; gap:12px; margin-top:12px; align-items:center; }
 h3 { font-size:14px; margin:0 0 8px; }
 kbd { font:11px ui-monospace, monospace; border:1px solid currentColor; border-radius:4px; padding:0 4px; opacity:.7; margin-left:4px; }

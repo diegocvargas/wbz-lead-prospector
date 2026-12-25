@@ -15,6 +15,8 @@ export type AuditAction =
   | "lead.delete"
   | "lead.opt_out"
   | "suppression.add"
+  | "crm.sent"
+  | "crm.send_by_hand"
   | "campaign.cap";
 
 /** Append-only. Keep `details` free of contact data and message text. */

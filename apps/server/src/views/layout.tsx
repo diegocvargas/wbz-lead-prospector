@@ -33,6 +33,7 @@ const NAV: { group: string; items: [href: string, label: string][] }[] = [
   {
     group: "System",
     items: [
+      ["/crm", "CRM"],
       ["/jobs", "Jobs"],
       ["/suppressions", "Opt-outs"],
       ["/settings", "Settings"],

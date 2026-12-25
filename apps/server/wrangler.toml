@@ -4,7 +4,8 @@ compatibility_date = "2026-10-01"
 compatibility_flags = ["nodejs_compat"]
 
 # Non-secret settings. Secrets go in with `wrangler secret put`:
-#   DATABASE_URL, SUPPRESSION_SECRET, CF_ACCESS_AUD, GOOGLE_API_KEY, ANTHROPIC_API_KEY, SMTP_URL (and BASIC_AUTH_* if used)
+#   DATABASE_URL, SUPPRESSION_SECRET, CF_ACCESS_AUD, GOOGLE_API_KEY, ANTHROPIC_API_KEY, SMTP_URL,
+#   CRM_API_TOKEN, CRM_WEBHOOK_SECRET (and BASIC_AUTH_* if used)
 [vars]
 ENVIRONMENT = "production"
 AUTH_MODE = "access"
@@ -13,6 +14,9 @@ CF_ACCESS_TEAM_DOMAIN = "CHANGE-ME.cloudflareaccess.com"
 OUTBOUND_ENABLED = "false"
 # Origin used in the opt-out link of every email. Its path /o/* must bypass Cloudflare Access (README).
 # PUBLIC_BASE_URL = "https://prospector.example.com"
+
+# Origin of the CRM. Set it together with the CRM_API_TOKEN secret. Its webhook path /webhooks/* must bypass Access too (README).
+# CRM_BASE_URL = "https://crm.example.com"
 
 # Prompts are bundled as text from /prompts.
 [[rules]]

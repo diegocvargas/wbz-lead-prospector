@@ -8,6 +8,7 @@ import { loadSettings } from "./lib/env.ts";
 import { logError } from "./lib/log.ts";
 import { loadPrompts } from "./lib/prompts-node.ts";
 import { nodeResolver } from "./lib/safe-fetch.ts";
+import { crmTick } from "./services/crm.ts";
 import { JOB_HANDLERS } from "./services/handlers.ts";
 import { enqueue, sweepJobs } from "./services/jobs.ts";
 import { MemoryQueue } from "./services/memory-queue.ts";
@@ -45,6 +46,7 @@ const server = serve({ fetch: app.fetch, port, hostname: process.env.HOST ?? "12
 const tick = async () => {
   try {
     await sweepJobs(rt);
+    await crmTick(rt);
     const day = new Date().toISOString().slice(0, 10);
     await enqueue(db, queue, {
       kind: "prune_expired",

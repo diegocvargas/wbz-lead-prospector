@@ -15,7 +15,7 @@ packages/db/      Drizzle schema, SQL migrations, DB clients (node-postgres loca
 prompts/          LLM prompts, loaded at runtime (bundled as text on Workers)
 ```
 
-Inside `apps/server/src/services/`: `discovery.ts` (campaigns, Places pages), `audit.ts` (website audit), `google.ts` (Places, PageSpeed, cache, budget), `jobs.ts` (queue), `prune.ts` (retention), `scoring.ts`, `drafts.ts` (writing and the approval queue), `outbox.ts` (sending), `suppression.ts` (opt-outs), `llm.ts` (every Claude call, budgets and cost log), `assistant.ts`. Pure rules live in `packages/core/src/`: `ssrf.ts`, `html-audit.ts`, `findings.ts`, `places.ts`, `reviews.ts`.
+Inside `apps/server/src/services/`: `discovery.ts` (campaigns, Places pages), `audit.ts` (website audit), `google.ts` (Places, PageSpeed, cache, budget), `jobs.ts` (queue), `prune.ts` (retention), `scoring.ts`, `drafts.ts` (writing and the approval queue), `outbox.ts` (sending), `suppression.ts` (opt-outs), `crm.ts` (connection to the CRM), `llm.ts` (every Claude call, budgets and cost log), `assistant.ts`. Pure rules live in `packages/core/src/`: `ssrf.ts`, `html-audit.ts`, `findings.ts`, `places.ts`, `reviews.ts`.
 
 ## Run locally
 
@@ -126,6 +126,24 @@ Create one key in Google Cloud with **Places API (New)** and **PageSpeed Insight
 
 Text Search with phone, website and rating fields is billed as Text Search Enterprise, and review text as Place Details Enterprise + Atmosphere. Google gives a free monthly allowance per SKU (check the current numbers in the Google Maps Platform pricing page). The campaign screen shows the **list-price** estimate (`places.textSearchCostUsd`, `places.placeDetailsCostUsd`), without subtracting the free allowance. A 3-city campaign costs at most 3 × 3 pages + 1 Place Details per lead, which the default cap of 100 covers. Responses are cached 30 days, so re-running a campaign does not bill twice. PageSpeed Insights is free.
 
+## Connect the CRM
+
+Optional. Links this app to [wbzcrm](https://github.com/diegocdevargas/wbzcrm) ([ADR-0009](docs/decisions/0009-crm-connection.md)). Without the settings below, nothing is sent or read.
+
+1. In the CRM, **Settings → API tokens**: create a token with `leads:read`, `leads:write` and `deals:read`.
+2. Set `CRM_BASE_URL` (its origin) and `CRM_API_TOKEN` here, restart, and press **Test connection** on `/crm`.
+3. In the CRM, **Settings → Webhooks**: add `<PUBLIC_BASE_URL>/webhooks/crm`, copy the secret (`whsec_...`) into `CRM_WEBHOOK_SECRET`, and restart.
+4. With Cloudflare Access, add the path `/webhooks/*` with a **Bypass / Everyone** policy, like `/o/*`.
+
+What happens then:
+
+- **Leads go to the CRM** when they reach `replied` or later (`crm.autoPushStages`), within a minute, and again whenever they change. **Send to the CRM** on the lead page sends an earlier one. Branches are not sent; their main lead is.
+- **Deals come back**: moving a deal in the CRM moves the lead here. From the proposal on, the CRM decides the stage.
+- **Opt-outs go both ways.** Every `crm.pullMinutes` (10) the app also reads the CRM's opt-out list and deals, so a lost webhook is caught, and clients added by hand in the CRM are never prospected after they opt out.
+- **Anonymizing a client in the CRM deletes the lead here** and keeps it on the opt-out list.
+- A phone or website that only Google gave us is not sent (Google's terms, ADR-0004). Neither is the written reason of the score.
+- `/crm` lists what is stuck: possible duplicates to sort out in the CRM, refused leads and failed calls.
+
 ## Configuration
 
 Non-secret tunables live in `packages/core/src/config.ts` with defaults: model names, dedupe thresholds, niche stopwords and import limits. Override any of them with the `APP_CONFIG` env var as JSON, e.g. `APP_CONFIG={"dedupe":{"fuzzyThreshold":0.7}}`.
@@ -143,6 +161,8 @@ Non-secret tunables live in `packages/core/src/config.ts` with defaults: model n
 | `ANTHROPIC_API_KEY` | Optional. Without it, scoring uses rules only, and drafts and the assistant are off. |
 | `OUTBOUND_ENABLED` | Kill switch, default `false`. No email leaves unless it is `true`. |
 | `SMTP_URL` | Optional. Mailbox for approved emails (`smtps://user:password@host:465`). A secret. |
+| `CRM_BASE_URL`, `CRM_API_TOKEN` | Optional, together. Origin of the CRM (`https` in production) and its API token. |
+| `CRM_WEBHOOK_SECRET` | Optional. Signing secret of the CRM's webhook. Without it, `/webhooks/crm` does not exist. |
 | `PUBLIC_BASE_URL` | Origin of the opt-out links. Required to send; `https` in production. |
 
 The app validates its env at startup and refuses to run half-configured. For example, it rejects production without auth, a short secret, or Access mode without its settings.
@@ -171,7 +191,7 @@ Hyperdrive can replace the Neon WebSocket pool later; `wrangler.toml` has the bi
 
 ## Security and privacy notes
 
-- **Auth fails closed.** In production the Worker verifies the Cloudflare Access JWT (signature via Access JWKS, issuer, audience), not just its presence. Only `/healthz` and the opt-out links (`/o/*`, signed token) are public.
+- **Auth fails closed.** In production the Worker verifies the Cloudflare Access JWT (signature via Access JWKS, issuer, audience), not just its presence. Only `/healthz`, the opt-out links (`/o/*`, signed token) and `/webhooks/crm` (signed body) are public.
 - **CSRF**: form posts must come from the same origin (Hono `csrf`). Every page is server-rendered with escaped output. A strict CSP (`default-src 'none'`, no inline scripts or styles) is set, along with `frame-ancestors 'none'`, `Cache-Control: no-store` and HSTS in production.
 - **Inputs**: Zod-validated forms and query strings. Request size limits are 64 KB, or 5 MB plus 5,000 rows for imports. Malformed ids return 404, and only `http(s)` URLs are stored or linked.
 - **SSRF**: the audit fetcher only reaches public addresses (checked after DNS and on every redirect). Residual risk: the runtime resolves DNS again when connecting, so DNS rebinding is not fully covered; on Workers outbound traffic cannot reach a private network anyway.

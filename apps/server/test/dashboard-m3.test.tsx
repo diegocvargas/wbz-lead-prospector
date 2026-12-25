@@ -92,7 +92,7 @@ async function lead(over: Partial<typeof companies.$inferInsert> = {}) {
 
 describe("auth on every route", () => {
   it("only the health check, favicon and opt-out pages are public", async () => {
-    const { app } = makeApp();
+    const { app } = makeApp({ ...OUTREACH_ENV, CRM_WEBHOOK_SECRET: `whsec_${"k".repeat(40)}` });
     const routes = [...new Set(app.routes.filter((r) => r.method !== "ALL").map((r) => `${r.method} ${r.path}`))];
     expect(routes.length).toBeGreaterThan(40);
     const open: string[] = [];
@@ -109,6 +109,8 @@ describe("auth on every route", () => {
       "GET /o/opt-out.js",
       "POST /o/:token",
     ]);
+    // Public too, but it answers 401 by itself: the signature is its authorisation (crm.test.tsx).
+    expect(routes).toContain("POST /webhooks/crm");
   });
 });
 
