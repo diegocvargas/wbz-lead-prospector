@@ -18,19 +18,21 @@ Once a lead answers, the sale is worked in the CRM, a separate Laravel app with 
 
 **Webhooks are applied at once,** in one short transaction, before answering. Applying one twice changes nothing, so there is no table of deliveries, and a failure is retried by the CRM. The WhatsApp webhook (M4) will queue its work instead, because it calls Claude.
 
-**Opt-outs, from here to there.** A `crm_opt_out` job per lead the CRM has, retried for about 4 days. It also runs when the lead is deleted here with "add to opt-outs".
+**Opt-outs, from here to there.** A `crm_opt_out` job per lead the CRM has, retried for about 4 days. It also runs when the lead is deleted here with "add to opt-outs". Every opt-out recorded here is sent to `POST /suppressions` too, as SHA-256 hashes, which blocks clients added by hand in the CRM. That covers values known only from Google Places: the CRM learns nothing from a hash it cannot match, and blocking a contact matters more. The hashes sit in the job only until they are sent. An opt-out that came from the CRM is not sent back, because its later time could block a client who has since returned.
 
 **Opt-outs, from there to here.** By webhook, and by reading `GET /suppressions` every 10 minutes, which also covers clients the Prospector never sent. The CRM shares plain SHA-256 hashes. A phone's can be reversed by trying every number, so they are keyed with `SUPPRESSION_SECRET` before being stored, and every check looks for both forms of a value (`suppressionHashes`).
 
-**Erasure.** `client.anonymized` deletes the lead here without asking, because LGPD (art. 18, §6) requires passing an erasure on. The opt-out hashes stay.
+**Erasure.** `client.anonymized` deletes the lead here without asking, because LGPD (art. 18, §6) requires passing an erasure on. The opt-out hashes stay. `GET /anonymizations` is read every 10 minutes, for lost webhooks.
 
 **Merged duplicates** keep the CRM's reference (`crm_links.external_ref`), so a lead can have more than one.
 
 ## Consequences
-- **Erasure depends on the webhook.** The CRM's API does not say that a client was anonymized, so without `CRM_WEBHOOK_SECRET`, or after the CRM gives up (8 attempts, about 11 hours), the lead stays here as opted out. The CRM lists failed deliveries, with a retry button.
+- A client that is anonymized and then deleted in the CRM leaves its list, so only the webhook tells about that one. If the webhook is also lost, the lead stays here as opted out.
 - An opt-out whose webhook was lost is found through the hash list, or by asking about each deal reported as lost. It is missed only if the client shares no value with the lead and its deal was already closed.
 - A change takes up to a minute to reach the CRM.
-- **Known gap:** an opt-out here of a business the CRM has only as a client added by hand does not reach the CRM, because its API has no way to receive hashes. It would need a `POST /suppressions` there.
+- Opt-outs recorded here while the CRM was not connected are not sent later: only keyed hashes of them are kept, which the CRM can't match.
+- An opt-out job that failed for 4 days keeps its hashes until it is retried from **Jobs**.
+- The CRM must have `POST /suppressions` and `GET /anonymizations` (wbzcrm PR 35). With an older one, `/crm` shows an HTTP 404.
 - Deleting a lead here does not erase the CRM's copy. It has to be anonymized there; the delete form says so.
 - Changing a lead's stage here after the proposal is overwritten by the next move in the CRM.
 - The CRM's timeline gets stages, not conversation summaries. `POST /leads/{ref}/events` is left for M4, when there are summaries to send.

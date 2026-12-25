@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Severity } from "./findings.ts";
 import { normalizeDomain } from "./normalize.ts";
 import type { LeadSource, Platform, Stage, SuppressionKind, Tier } from "./stages.ts";
+import { crmSuppressionHash, type SuppressionKey } from "./suppression.ts";
 
 /**
  * The Prospector's side of the wbzcrm API v1 contract (docs/api.md and
@@ -64,6 +65,24 @@ export const crmSuppressionsPageSchema = page(
   }),
 );
 export type CrmSuppression = z.infer<typeof crmSuppressionsPageSchema>["data"][number];
+
+export const crmAnonymizationsPageSchema = page(z.object({ external_ref: z.uuid(), anonymized_at: isoDate }));
+
+export interface CrmIdentifier {
+  type: "email" | "phone" | "domain" | "tax_id";
+  /** Lowercase hex SHA-256 of the value: the CRM refuses plain ones. */
+  hash: string;
+}
+
+/** What `POST /suppressions` takes, without repeats. */
+export async function crmIdentifiers(keys: SuppressionKey[]): Promise<CrmIdentifier[]> {
+  const found = new Map<string, CrmIdentifier>();
+  for (const { kind, value } of keys) {
+    const item: CrmIdentifier = { type: kind === "cnpj" ? "tax_id" : kind, hash: await crmSuppressionHash(value) };
+    found.set(`${item.type}:${item.hash}`, item);
+  }
+  return [...found.values()];
+}
 
 /** The CRM's identifier types, in this app's words. Types it may add later are skipped. */
 export const CRM_SUPPRESSION_KIND: Partial<Record<string, SuppressionKind>> = {

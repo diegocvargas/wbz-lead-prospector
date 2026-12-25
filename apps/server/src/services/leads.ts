@@ -33,7 +33,7 @@ import {
 import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { sha256Hex } from "../lib/hash.ts";
 import { logAction } from "./audit-log.ts";
-import { queueCrmOptOuts } from "./crm-links.ts";
+import { queueCrmOptOuts, queueCrmSuppressions } from "./crm-links.ts";
 import { optOutLead, stopOutreach } from "./suppression.ts";
 
 export interface LeadFilters {
@@ -206,7 +206,7 @@ export async function exportLead(db: DbOrTx, id: string) {
 export async function deleteLead(
   db: DbOrTx,
   id: string,
-  opts: { suppress: boolean; secret: string; actor?: "user" | "system" },
+  opts: { suppress: boolean; secret: string; actor?: "user" | "system"; fromCrm?: boolean },
 ) {
   return db.transaction(async (tx) => {
     const [company] = await tx.select().from(companies).where(eq(companies.id, id)).for("update");
@@ -233,6 +233,7 @@ export async function deleteLead(
           })
           .onConflictDoNothing();
       }
+      if (!opts.fromCrm) await queueCrmSuppressions(tx, keys);
     }
     if (opts.suppress || company.stage === "opted_out") {
       const links = await tx.select().from(crmLinks).where(eq(crmLinks.companyId, id));
@@ -307,6 +308,7 @@ export async function addSuppression(
   const valueHash = await hashSuppressionKey({ kind: input.kind, value }, secret);
   return db.transaction(async (tx) => {
     await tx.insert(suppressions).values({ kind: input.kind, valueHash, reason: input.reason }).onConflictDoNothing();
+    await queueCrmSuppressions(tx, [{ kind: input.kind, value }]);
     const column = {
       email: companies.email,
       phone: companies.phoneE164,

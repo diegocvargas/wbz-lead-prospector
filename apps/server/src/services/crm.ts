@@ -6,6 +6,7 @@ import {
   type CrmLead,
   type CrmOwnedStage,
   type CrmSuppression,
+  crmAnonymizationsPageSchema,
   crmConflictSchema,
   crmDealsPageSchema,
   crmInvalidSchema,
@@ -312,8 +313,27 @@ async function saveLead(tx: Tx, rt: Runtime, link: CrmLink, lead: CrmLead) {
     .where(eq(crmLinks.externalRef, link.externalRef));
 }
 
+/** Job: block the clients that hold any of these hashes, including those added by hand in the CRM. */
+async function sendSuppressions(rt: Runtime, payload: Record<string, unknown>, jobId: string) {
+  // Without a CRM there is nobody to tell, and the hashes must not wait here for one.
+  if (crmEnabled(rt)) {
+    const answer = await call(rt, "POST", "/suppressions", {
+      opted_out_at: payload.optedOutAt,
+      identifiers: payload.identifiers,
+    });
+    if (answer.status !== 200) {
+      throw new ApiError("crm", answer.status, `The CRM answered HTTP ${answer.status} to a list of opt-outs`);
+    }
+  }
+  // A plain SHA-256 of a phone can be reversed by trying them all, so it is not kept.
+  await rt.db.update(jobs).set({ payload: {} }).where(eq(jobs.id, jobId));
+}
+
 /** Job: record the opt-out in the CRM. The lead may already be gone here. */
-export async function runCrmOptOut(rt: Runtime, payload: Record<string, unknown>) {
+export async function runCrmOptOut(rt: Runtime, payload: Record<string, unknown>, job?: { id: string }) {
+  // Sent already, but the worker stopped before the job was marked as done.
+  if (!payload.externalRef && !payload.identifiers) return;
+  if (payload.identifiers && job) return sendSuppressions(rt, payload, job.id);
   const externalRef = String(payload.externalRef);
   const answer = await call(rt, "POST", `/leads/${externalRef}/opt-out`);
   // 404: the CRM never got this lead, so there is nothing to block there.
@@ -328,7 +348,10 @@ export async function runCrmOptOut(rt: Runtime, payload: Record<string, unknown>
     .update(crmLinks)
     .set(
       byHand
-        ? { lastError: "This lead opted out. If one of these CRM clients is the same business, record it there." }
+        ? {
+            lastError:
+              "This lead opted out. If one of these CRM clients is the same business and is still open to contact, record it there.",
+          }
         : { optedOutAt: rt.now(), lastError: null },
     )
     .where(eq(crmLinks.externalRef, externalRef));
@@ -356,6 +379,7 @@ async function optOutFromCrm(tx: Tx, rt: Pick<Runtime, "settings" | "now">, link
     secret: rt.settings.env.SUPPRESSION_SECRET,
     reason: OPT_OUT_REASON,
     actor: "system",
+    fromCrm: true,
   });
   await tx.update(crmLinks).set({ optedOutAt: rt.now() }).where(eq(crmLinks.externalRef, link.externalRef));
 }
@@ -435,6 +459,7 @@ export async function applyCrmEvent(rt: Pick<Runtime, "db" | "settings" | "now">
         suppress: true,
         secret: rt.settings.env.SUPPRESSION_SECRET,
         actor: "system",
+        fromCrm: true,
       });
     }
     return true;
@@ -449,10 +474,12 @@ const MAX_PAGES = 20;
 const DEALS_PER_PAGE = 40;
 /** Read a little before the last row seen, for rows committed out of order. Repeats are no-ops. */
 const OVERLAP_MS = 5 * 60_000;
+/** Erasures are read from a day before the last complete reading, which allows for clocks that differ. */
+const ERASURE_OVERLAP_MS = 24 * HOUR;
 
 /**
- * Safety net for webhooks, and the only source of opt-outs from clients the
- * Prospector never sent. Runs from the cron at most every `crm.pullMinutes`.
+ * Safety net for webhooks (stages, opt-outs and erasures), and the only source
+ * of opt-outs from clients the Prospector never sent. Runs from the cron at most every `crm.pullMinutes`.
  */
 export async function pullCrm(rt: Runtime, opts: { now?: boolean } = {}): Promise<"skipped" | "ok" | "failed"> {
   const startedBefore = new Date(rt.now().getTime() - rt.settings.config.crm.pullMinutes * 60_000);
@@ -496,6 +523,12 @@ export async function pullCrm(rt: Runtime, opts: { now?: boolean } = {}): Promis
       }
       const last = p.data.at(-1);
       if (last) await save({ dealsSince: last.updated_at });
+    });
+    const erasedSince = state.succeededAt && new Date(state.succeededAt.getTime() - ERASURE_OVERLAP_MS);
+    await eachPage(rt, "/anonymizations", "since", 500, erasedSince, crmAnonymizationsPageSchema, async (p) => {
+      for (const { external_ref } of p.data) {
+        await applyCrmEvent(rt, { type: "client.anonymized", data: { external_ref } });
+      }
     });
     await save({ succeededAt: rt.now(), lastError: null });
     return "ok";
@@ -586,7 +619,7 @@ async function addCrmSuppressions(tx: Tx, rt: Runtime, items: CrmSuppression[]) 
       .where(or(...byContact));
     for (const r of rows) ids.add(r.id);
   }
-  for (const id of ids) await optOutLead(tx, id, { secret, reason: OPT_OUT_REASON, actor: "system" });
+  for (const id of ids) await optOutLead(tx, id, { secret, reason: OPT_OUT_REASON, actor: "system", fromCrm: true });
 }
 
 /** Every minute, from the cron. Never throws, so a CRM outage does not stop the other scheduled work. */
