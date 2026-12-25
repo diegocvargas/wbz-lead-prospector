@@ -10,6 +10,7 @@ Plans and decisions: [dashboard](docs/dashboard.md), [assistant](docs/assistant.
 
 ```
 apps/server/      Hono app: dashboard pages + routes. src/node.ts (local) and src/worker.ts (Cloudflare Workers)
+apps/server/demo/ The demo with the CRM (`pnpm demo:crm`), never deployed
 packages/core/    Pure logic, no I/O: normalizers, dedupe decision, suppression hashing, CSV column mapping, config
 packages/db/      Drizzle schema, SQL migrations, DB clients (node-postgres locally, Neon WebSocket pool on Workers)
 prompts/          LLM prompts, loaded at runtime (bundled as text on Workers)
@@ -259,6 +260,27 @@ What happens then:
 - **Anonymizing a client in the CRM deletes the lead here** and keeps it on the opt-out list, by webhook or at the next reading.
 - A phone or website that only Google gave us is not sent (Google's terms, ADR-0004). Neither is the written reason of the score.
 - `/crm` lists what is stuck: possible duplicates to sort out in the CRM, refused leads and failed calls.
+
+## Demo with the CRM
+
+One command walks through both systems with five invented businesses: audit and score, a draft that is approved and sent, a WhatsApp conversation that books a call, the lead in the CRM's pipeline, the sale, and an opt-out made in the CRM. It checks each step, so it is also an end-to-end test of the connection.
+
+```sh
+# in the wbzcrm folder
+make setup                        # the first time
+make up && make fresh             # every time: the demo sells one client and blocks another, and that can't be undone
+
+# in this folder, with Postgres running (pnpm db:up) and DATABASE_URL in .env
+pnpm demo:crm                     # check the steps
+pnpm demo:crm --headed            # and watch the browser
+pnpm demo:crm --video demo.mp4    # and film it (needs ffmpeg)
+```
+
+- **`make fresh` erases the local CRM's data.** Only use a CRM that has nothing but its seed.
+- It uses the installed Google Chrome. For another Chromium, set `DEMO_BROWSER` to its path. `--crm http://localhost:8081` points to a CRM on another port.
+- The Prospector runs on port 8790 with a database of its own, `prospector_crm_demo`, which is made again on every run. Your database is not touched.
+- Claude, WhatsApp, Google Calendar and the mail server are faked inside the demo (`apps/server/demo/outside.ts`), and any other address fails. Nothing leaves the computer and nothing is spent. The rest is the real code of both systems.
+- The CRM never sends webhooks to a private address, so here the results come back through **Sync now**, which reads the CRM's API. It is what the app does every 10 minutes when a webhook is lost.
 
 ## Configuration
 

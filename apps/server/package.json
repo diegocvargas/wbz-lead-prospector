@@ -10,7 +10,8 @@
     "seed": "tsx src/seed.ts",
     "eval:assistant": "tsx evals/run-assistant.ts",
     "cnpj:import": "tsx src/cnpj-import.ts",
-    "calendar:auth": "tsx src/calendar-auth.ts"
+    "calendar:auth": "tsx src/calendar-auth.ts",
+    "demo:crm": "tsx demo/run.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
@@ -26,6 +27,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261016.1",
+    "playwright-core": "1.63.0",
     "wrangler": "^4.151.1"
   }
 }
