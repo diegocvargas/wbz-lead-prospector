@@ -8,6 +8,7 @@ import {
   PLATFORMS,
   STAGES,
   SUPPRESSION_KINDS,
+  TIERS,
 } from "@wbz/core";
 import { campaigns, companies, type Db, importRows, imports, jobs } from "@wbz/db";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
@@ -20,10 +21,21 @@ import { z } from "zod";
 import { authMiddleware } from "./lib/auth.ts";
 import { parseTable } from "./lib/csv.ts";
 import type { Settings } from "./lib/env.ts";
-import { logError, requestLog } from "./lib/log.ts";
-import type { FetchLike, Resolver } from "./lib/safe-fetch.ts";
+import { logError, logPath, requestLog } from "./lib/log.ts";
+import { insightRoutes } from "./routes/insights.tsx";
+import { optOutRoutes } from "./routes/opt-out.tsx";
+import { outreachRoutes } from "./routes/outreach.tsx";
+import { type AppEnv, type AppIo, definedOnly, idParam, nonEmpty, type ResolveDeps } from "./routes/shared.ts";
 import { latestAudit } from "./services/audit.ts";
-import { createCampaign, getCampaign, listCampaigns, startCampaign, updateCampaignCap } from "./services/discovery.ts";
+import {
+  createCampaign,
+  getCampaign,
+  listCampaigns,
+  startCampaign,
+  updateCampaignCap,
+  updateCampaignLlmBudget,
+} from "./services/discovery.ts";
+import { draftingBlockers, leadDrafts } from "./services/drafts.ts";
 import { ImportTooLargeError, runImport } from "./services/import.ts";
 import { enqueue, listJobs, retryJob } from "./services/jobs.ts";
 import {
@@ -42,37 +54,20 @@ import {
   mergeCandidate,
   ungroupLead,
 } from "./services/leads.ts";
-import { type JobQueue, placesLimiter, type Runtime } from "./services/runtime.ts";
+import { leadMessages, sendingBlockers } from "./services/outbox.ts";
+import { type JobQueue, placesLimiter } from "./services/runtime.ts";
+import { latestScore } from "./services/scoring.ts";
 import { CampaignPage, CampaignsPage, NewCampaignPage } from "./views/campaigns.tsx";
 import { DedupePage } from "./views/dedupe.tsx";
 import { ImportDetailPage, ImportsPage, PreviewPage } from "./views/imports.tsx";
 import { JobsPage } from "./views/jobs.tsx";
 import { Layout } from "./views/layout.tsx";
-import { LeadList, LeadPage, NewLeadPage } from "./views/leads.tsx";
+import { LEAD_TABS, LeadList, LeadPage, NewLeadPage } from "./views/leads.tsx";
 import { APP_JS } from "./views/script.ts";
 import { SettingsPage } from "./views/settings.tsx";
 import { CSS } from "./views/styles.ts";
 import { SuppressionsPage } from "./views/suppressions.tsx";
-import { decodeCursor, encodeCursor } from "./views/ui.tsx";
-
-export type AppEnv = { Variables: { db: Db; settings: Settings; rt: Runtime } };
-
-/**
- * Per-request dependencies. Node reuses one pool; Workers open a Neon pool
- * per request and close it after the response.
- */
-export type ResolveDeps = (c: { executionCtx?: unknown; env?: unknown }) => Promise<{
-  db: Db;
-  settings: Settings;
-  release?: () => Promise<void>;
-  queue?: JobQueue;
-}>;
-
-/** Network access for jobs started from the dashboard; tests pass fixtures. */
-export interface AppIo {
-  http: FetchLike;
-  resolve: Resolver;
-}
+import { decodeCursor, decodeTimeCursor, encodeCursor } from "./views/ui.tsx";
 
 const NO_QUEUE: JobQueue = {
   async send() {
@@ -80,19 +75,17 @@ const NO_QUEUE: JobQueue = {
   },
 };
 
-const uuid = z.uuid();
 const KB = 1024;
+const LEAD_DONE: Record<string, string> = {
+  merged: "This business already existed; the new details were merged in.",
+  review: "Added, and flagged as a possible duplicate for review.",
+  created: "Lead added.",
+  audit: "Audit queued. Refresh in a minute to see the findings.",
+  score: "Scoring queued. Refresh in a minute.",
+  drafts: "Drafts are being written. Refresh in a minute.",
+};
 
-function idParam(value: string): string {
-  if (!uuid.safeParse(value).success) throw new HTTPException(404, { message: "Not found" });
-  return value;
-}
-
-export function createApp(
-  settings: Settings,
-  resolve: ResolveDeps,
-  io: AppIo = { http: fetch, resolve: async () => [] },
-) {
+export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
   const app = new Hono<AppEnv>();
   const { env, config } = settings;
 
@@ -134,6 +127,9 @@ export function createApp(
     }
   });
 
+  optOutRoutes(app, settings, resolve);
+
+  // Everything registered below needs auth.
   app.use(authMiddleware(env));
   app.use(csrf());
   const importLimit = bodyLimit({ maxSize: config.import.maxBytes + 64 * KB, onError: tooLarge });
@@ -151,6 +147,8 @@ export function createApp(
       resolve: io.resolve,
       now: () => new Date(),
       placesLimiter: placesLimiter(config.places.ratePerSecond),
+      prompts: io.prompts,
+      email: io.email,
     });
     try {
       await next();
@@ -169,7 +167,8 @@ export function createApp(
     return c.body(APP_JS, 200, { "Content-Type": "text/javascript; charset=utf-8" });
   });
 
-  app.get("/", (c) => c.redirect("/leads"));
+  insightRoutes(app);
+  outreachRoutes(app);
 
   // ---- Leads ---------------------------------------------------------------
 
@@ -185,6 +184,8 @@ export function createApp(
       .catch(undefined),
     website: z.enum(["yes", "no"]).optional().catch(undefined),
     campaign: z.uuid().optional().catch(undefined),
+    tier: z.enum(TIERS).optional().catch(undefined),
+    sort: z.enum(["added", "priority"]).optional().catch(undefined),
     after: z.string().max(80).optional().catch(undefined),
   });
 
@@ -207,7 +208,11 @@ export function createApp(
       <LeadList
         rows={result.rows}
         total={result.total}
-        next={result.hasMore && last ? encodeCursor(last.createdAt, last.id) : null}
+        next={
+          result.hasMore && last
+            ? encodeCursor(f.sort === "priority" ? (last.priority ?? -1) : last.createdAt.getTime(), last.id)
+            : null
+        }
         isFirst={!cursor}
         filters={definedOnly(rest)}
         options={{ ...options, sources: CREATING_SOURCES, campaigns: campaignOptions }}
@@ -245,25 +250,30 @@ export function createApp(
     const id = idParam(c.req.param("id"));
     const lead = await getLead(c.var.db, id);
     if (!lead) return c.notFound();
-    const tab = c.req.query("tab") === "audit" ? "audit" : "overview";
-    const [audit, pendingAudit, group] = await Promise.all([
+    const tab = z.enum(LEAD_TABS).catch("overview").parse(c.req.query("tab"));
+    const [score, drafts, sent, audit, pendingAudit, group] = await Promise.all([
+      latestScore(c.var.db, id),
+      leadDrafts(c.var.db, id),
+      leadMessages(c.var.db, id),
       latestAudit(c.var.db, id),
       auditPending(c.var.db, id),
       getGroup(c.var.db, lead.company),
     ]);
-    const added = c.req.query("added");
-    const flash =
-      added === "merged"
-        ? { kind: "ok" as const, text: "This business already existed; the new details were merged in." }
-        : added === "review"
-          ? { kind: "ok" as const, text: "Added, and flagged as a possible duplicate for review." }
-          : added === "created"
-            ? { kind: "ok" as const, text: "Lead added." }
-            : added === "audit"
-              ? { kind: "ok" as const, text: "Audit queued. Refresh in a minute to see the findings." }
-              : null;
+    const text = LEAD_DONE[c.req.query("added") ?? ""];
     return c.html(
-      <LeadPage {...lead} flash={flash} tab={tab} audit={audit} auditPending={pendingAudit} group={group} />,
+      <LeadPage
+        {...lead}
+        flash={text ? { kind: "ok", text } : null}
+        tab={tab}
+        audit={audit}
+        auditPending={pendingAudit}
+        group={group}
+        score={score}
+        drafts={drafts}
+        messages={sent}
+        draftingBlockers={draftingBlockers(c.var.rt)}
+        assistantEnabled={Boolean(env.ANTHROPIC_API_KEY)}
+      />,
     );
   });
 
@@ -296,8 +306,9 @@ export function createApp(
     const id = idParam(c.req.param("id"));
     const parsed = stageForm.safeParse(await c.req.parseBody());
     if (!parsed.success) throw new HTTPException(400, { message: "Invalid stage" });
-    const ok = await changeStage(c.var.db, id, parsed.data.stage, parsed.data.note || null);
+    const ok = await changeStage(c.var.db, id, parsed.data.stage, parsed.data.note || null, env.SUPPRESSION_SECRET);
     if (!ok) return c.notFound();
+    if (ok === "opted_out") throw new HTTPException(409, { message: "This lead opted out. An opt-out is permanent." });
     return c.redirect(`/leads/${id}`, 303);
   });
 
@@ -571,7 +582,7 @@ export function createApp(
         : done === "created"
           ? { kind: "ok" as const, text: "Campaign created. Check the setup, then run discovery." }
           : done === "cap"
-            ? { kind: "ok" as const, text: "Cap updated." }
+            ? { kind: "ok" as const, text: "Budget updated." }
             : null;
     return c.html(
       <CampaignPage
@@ -602,6 +613,22 @@ export function createApp(
     return c.redirect(`/campaigns/${id}?done=cap`, 303);
   });
 
+  app.post("/campaigns/:id/llm-budget", async (c) => {
+    const id = idParam(c.req.param("id"));
+    const parsed = z
+      .object({
+        llmBudgetUsd: z
+          .string()
+          .regex(/^\d{1,3}(\.\d{1,2})?$/)
+          .transform(Number)
+          .refine((n) => n <= 500),
+      })
+      .safeParse(await c.req.parseBody());
+    if (!parsed.success) throw new HTTPException(400, { message: "Invalid budget" });
+    if (!(await updateCampaignLlmBudget(c.var.rt, id, parsed.data.llmBudgetUsd))) return c.notFound();
+    return c.redirect(`/campaigns/${id}?done=cap`, 303);
+  });
+
   // ---- Jobs ----------------------------------------------------------------
 
   const jobsQuery = z.object({
@@ -612,7 +639,7 @@ export function createApp(
 
   app.get("/jobs", async (c) => {
     const f = jobsQuery.parse(nonEmpty(c.req.query()));
-    const cursor = decodeCursor(f.after);
+    const cursor = decodeTimeCursor(f.after);
     const result = await listJobs(c.var.db, { status: f.status, kind: f.kind, cursor });
     const last = result.rows.at(-1);
     const flash =
@@ -622,7 +649,7 @@ export function createApp(
         rows={result.rows}
         counts={result.counts}
         filters={definedOnly({ status: f.status, kind: f.kind })}
-        next={result.hasMore && last ? encodeCursor(last.createdAt, last.id) : null}
+        next={result.hasMore && last ? encodeCursor(last.createdAt.getTime(), last.id) : null}
         isFirst={!cursor}
         flash={flash}
       />,
@@ -643,10 +670,15 @@ export function createApp(
         config={config}
         environment={env.ENVIRONMENT}
         authMode={env.AUTH_MODE}
+        outbound={env.OUTBOUND_ENABLED}
+        publicBaseUrl={env.PUBLIC_BASE_URL ?? null}
+        blockers={{ drafting: draftingBlockers(c.var.rt), sending: sendingBlockers(c.var.rt) }}
         secrets={[
           ["DATABASE_URL", Boolean(env.DATABASE_URL), "Postgres connection"],
           ["SUPPRESSION_SECRET", Boolean(env.SUPPRESSION_SECRET), "Keys opt-out hashes. Never rotate."],
           ["GOOGLE_API_KEY", Boolean(env.GOOGLE_API_KEY), "Places API (New) + PageSpeed Insights"],
+          ["ANTHROPIC_API_KEY", Boolean(env.ANTHROPIC_API_KEY), "Claude: score adjustment, drafts, assistant"],
+          ["SMTP_URL", Boolean(env.SMTP_URL), "Mailbox that sends the approved emails"],
           ["CF_ACCESS_AUD", Boolean(env.CF_ACCESS_AUD), "Cloudflare Access audience (production auth)"],
           ["BASIC_AUTH_PASSWORD", Boolean(env.BASIC_AUTH_PASSWORD), "Only for AUTH_MODE=basic"],
         ]}
@@ -673,7 +705,7 @@ export function createApp(
       if (err.status === 401 || err.status === 413) return err.getResponse();
       return c.text(err.message || "Bad request", err.status);
     }
-    logError(err, { method: c.req.method, path: new URL(c.req.url).pathname });
+    logError(err, { method: c.req.method, path: logPath(c.req.url) });
     return c.text("Something went wrong. It has been logged.", 500);
   });
 
@@ -681,14 +713,6 @@ export function createApp(
 }
 
 class UserError extends Error {}
-
-function nonEmpty(q: Record<string, string>) {
-  return Object.fromEntries(Object.entries(q).filter(([, v]) => v !== ""));
-}
-
-function definedOnly(o: Record<string, string | undefined>): Record<string, string> {
-  return Object.fromEntries(Object.entries(o).filter((e): e is [string, string] => Boolean(e[1])));
-}
 
 async function auditPending(db: Db, companyId: string) {
   const [row] = await db

@@ -4,7 +4,7 @@ Lead generation and qualification for Webcraftz. The full spec is in [CLAUDE.md]
 
 Plans and decisions: [dashboard](docs/dashboard.md), [assistant](docs/assistant.md), [security baseline](docs/security.md), [portfolio and future product](docs/productization.md), [ADRs](docs/decisions/). The "Source of truth" table in CLAUDE.md says which file owns which fact.
 
-**Status: M2** — M1 (manual import, dedupe, opt-outs, LGPD export/delete) plus Google Places discovery by campaign (niche × cities), a website audit (PageSpeed + HTML checks + Google review signals) with findings in Portuguese, background jobs, and the dashboard's Campaigns, Audit tab, Jobs and Settings screens. No scoring or outbound yet (M3).
+**Status: M3** — import, dedupe and LGPD tools (M1), Google Places discovery and website audit (M2), plus scoring, first-message drafts, the approval queue, email sending with opt-out, cost tracking and a read-only assistant (M3). Next: the WhatsApp agent and calendar booking (M4).
 
 ## Layout
 
@@ -12,10 +12,10 @@ Plans and decisions: [dashboard](docs/dashboard.md), [assistant](docs/assistant.
 apps/server/      Hono app: dashboard pages + routes. src/node.ts (local) and src/worker.ts (Cloudflare Workers)
 packages/core/    Pure logic, no I/O: normalizers, dedupe decision, suppression hashing, CSV column mapping, config
 packages/db/      Drizzle schema, SQL migrations, DB clients (node-postgres locally, Neon WebSocket pool on Workers)
-prompts/          LLM prompts (used from M3)
+prompts/          LLM prompts, loaded at runtime (bundled as text on Workers)
 ```
 
-Inside `apps/server/src/services/`: `discovery.ts` (campaigns, Places pages), `audit.ts` (website audit), `google.ts` (Places, PageSpeed, cache, budget), `jobs.ts` (queue), `prune.ts` (retention). Pure rules live in `packages/core/src/`: `ssrf.ts`, `html-audit.ts`, `findings.ts`, `places.ts`, `reviews.ts`.
+Inside `apps/server/src/services/`: `discovery.ts` (campaigns, Places pages), `audit.ts` (website audit), `google.ts` (Places, PageSpeed, cache, budget), `jobs.ts` (queue), `prune.ts` (retention), `scoring.ts`, `drafts.ts` (writing and the approval queue), `outbox.ts` (sending), `suppression.ts` (opt-outs), `llm.ts` (every Claude call, budgets and cost log), `assistant.ts`. Pure rules live in `packages/core/src/`: `ssrf.ts`, `html-audit.ts`, `findings.ts`, `places.ts`, `reviews.ts`.
 
 ## Run locally
 
@@ -93,6 +93,33 @@ Name similarity uses pg_trgm's algorithm. `packages/core/src/similarity.ts` reim
 
 **Jobs** ([ADR-0005](docs/decisions/0005-jobs-table.md)): the `jobs` table is the source of truth (status, attempts, last error, next run). The queue only carries job ids: Cloudflare Queues in production, an in-process queue locally. Enqueueing is idempotent on a key, a job runs once even if delivered twice, failures retry with backoff (30 s × 4ⁿ, up to 6 h) and become `dead` after `jobs.maxAttempts`. A cron sweep every minute re-sends due jobs and recovers stuck ones. `/jobs` shows all of it, with a retry button.
 
+## How scoring and outreach work (M3)
+
+1. **Score**: when an audit finishes, rules (`packages/core/src/scoring.ts`, points in `scoring-config.ts`) give a fit score and an ability-to-pay score from 0 to 100. Haiku may adjust each by up to ±15 with a written reason. Priority is the weighted mix, and the tier is A, B or C. Without an API key, or over budget, the rules stand alone. The **Scores** tab shows every point.
+2. **Draft**: tier A and B leads get a first message per channel they have (email, Instagram DM, LinkedIn note), in two versions with different angles. Only the group's main lead gets drafts. Code checks every text: length, the `wa.me` link with the lead's `[ref:...]` code, no other link except your site, and a warning for any number that is not in the lead's data. A failed check goes back to the model once and is then shown to you.
+3. **Approve** (`/approvals`): `A` approve, `E` edit, `R` reject with a reason, `G` regenerate with a note, `J`/`K` next and previous. Your reasons and notes are shown to the model in later drafts.
+4. **Send**: an approved email waits in the **Outbox**. Right before it leaves, the app checks again the kill switch, the opt-out list (the whole group), the text, the sending window (weekdays 9h to 18h, São Paulo), the gap (4 min) and the daily cap (20). DMs and LinkedIn notes are never sent by the app: copy the text, send it yourself and press **I sent it**.
+5. **Replies and bounces** are marked by hand in the Outbox for now. A reply or an opt-out cancels everything else waiting for that lead.
+6. **Opt-out**: every email ends with an opt-out line and link (`/o/<signed token>`), and carries the one-click headers of RFC 8058.
+
+### Turn on drafting
+
+Set `ANTHROPIC_API_KEY` and `brand.whatsappNumber` (in `APP_CONFIG`), restart, then use the **Backlog** card on Today to score and draft the leads audited before M3. Default caps are US$3 a day and US$5 per campaign ([ADR-0008](docs/decisions/0008-claude-budgets.md)); set a monthly limit in the Anthropic Console too.
+
+`ANTHROPIC_API_KEY=... pnpm eval:assistant` runs 15 typical questions against the real model on the **test** database. It costs a few cents.
+
+### Turn on sending
+
+Read [ADR-0007](docs/decisions/0007-email-over-smtp.md) before choosing a mailbox: some providers forbid cold email.
+
+1. Create the sender on its own subdomain (`contato@mail.example.com`) and publish SPF, DKIM and DMARC for it.
+2. Set `SMTP_URL`, `PUBLIC_BASE_URL` and `brand.senderEmail` (optionally `brand.replyTo`).
+3. With Cloudflare Access, add a second Access application for the path `/o/*` with a **Bypass / Everyone** policy, or recipients can't opt out. Test the link in a private window.
+4. Approve one draft for a lead with your own address, check the headers and the opt-out, and only then use it for real.
+5. Set `OUTBOUND_ENABLED=true`. Set it to `false` and restart (or deploy) to stop at once; approved emails wait in the Outbox.
+
+To try it without real email: `docker compose --profile mail up -d`, `SMTP_URL=smtp://localhost:1025`, and read the messages at http://localhost:8025.
+
 ### Google API key and cost
 
 Create one key in Google Cloud with **Places API (New)** and **PageSpeed Insights API** enabled, restricted to those two APIs (and to your server's IP if it is fixed). Set it as `GOOGLE_API_KEY`. Without it, campaigns can be created but not run, and audits skip PageSpeed and reviews.
@@ -113,6 +140,10 @@ Non-secret tunables live in `packages/core/src/config.ts` with defaults: model n
 | `BASIC_AUTH_USER`, `BASIC_AUTH_PASSWORD` | For `AUTH_MODE=basic` (password 12+ chars). |
 | `APP_CONFIG` | Optional JSON overrides, see above. |
 | `GOOGLE_API_KEY` | Optional. One key restricted to Places API (New) + PageSpeed Insights. Without it, discovery is off. |
+| `ANTHROPIC_API_KEY` | Optional. Without it, scoring uses rules only, and drafts and the assistant are off. |
+| `OUTBOUND_ENABLED` | Kill switch, default `false`. No email leaves unless it is `true`. |
+| `SMTP_URL` | Optional. Mailbox for approved emails (`smtps://user:password@host:465`). A secret. |
+| `PUBLIC_BASE_URL` | Origin of the opt-out links. Required to send; `https` in production. |
 
 The app validates its env at startup and refuses to run half-configured. For example, it rejects production without auth, a short secret, or Access mode without its settings.
 
@@ -127,6 +158,8 @@ The app validates its env at startup and refuses to run half-configured. For exa
    npx wrangler secret put SUPPRESSION_SECRET
    npx wrangler secret put CF_ACCESS_AUD
    npx wrangler secret put GOOGLE_API_KEY
+   npx wrangler secret put ANTHROPIC_API_KEY   # optional
+   npx wrangler secret put SMTP_URL            # optional
    npx wrangler queues create wbz-jobs
    pnpm deploy
    ```
@@ -138,7 +171,7 @@ Hyperdrive can replace the Neon WebSocket pool later; `wrangler.toml` has the bi
 
 ## Security and privacy notes
 
-- **Auth fails closed.** In production the Worker verifies the Cloudflare Access JWT (signature via Access JWKS, issuer, audience), not just its presence. Only `/healthz` is public.
+- **Auth fails closed.** In production the Worker verifies the Cloudflare Access JWT (signature via Access JWKS, issuer, audience), not just its presence. Only `/healthz` and the opt-out links (`/o/*`, signed token) are public.
 - **CSRF**: form posts must come from the same origin (Hono `csrf`). Every page is server-rendered with escaped output. A strict CSP (`default-src 'none'`, no inline scripts or styles) is set, along with `frame-ancestors 'none'`, `Cache-Control: no-store` and HSTS in production.
 - **Inputs**: Zod-validated forms and query strings. Request size limits are 64 KB, or 5 MB plus 5,000 rows for imports. Malformed ids return 404, and only `http(s)` URLs are stored or linked.
 - **SSRF**: the audit fetcher only reaches public addresses (checked after DNS and on every redirect). Residual risk: the runtime resolves DNS again when connecting, so DNS rebinding is not fully covered; on Workers outbound traffic cannot reach a private network anyway.

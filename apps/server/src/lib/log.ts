@@ -11,12 +11,15 @@ export const requestLog: MiddlewareHandler = async (c, next) => {
     JSON.stringify({
       msg: "request",
       method: c.req.method,
-      path: new URL(c.req.url).pathname,
+      path: logPath(c.req.url),
       status: c.res.status,
       ms: Date.now() - start,
     }),
   );
 };
+
+/** Path only. The token in an opt-out link is a credential, so it is left out. */
+export const logPath = (url: string) => new URL(url).pathname.replace(/^\/o\/.*/, "/o/:token");
 
 export function logError(err: unknown, context: Record<string, unknown> = {}) {
   const e = err instanceof Error ? err : new Error(String(err));

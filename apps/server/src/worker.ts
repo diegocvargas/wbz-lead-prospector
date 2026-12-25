@@ -1,7 +1,13 @@
 import { createNeonDb } from "@wbz/db/neon";
+import assistantPrompt from "../../../prompts/dashboard-assistant.md";
+import outreachPrompt from "../../../prompts/outreach-draft.md";
+import reviewSummaryPrompt from "../../../prompts/review-summary.md";
+import scoringPrompt from "../../../prompts/scoring.md";
 import { createApp } from "./app.tsx";
+import { smtpSender } from "./lib/email.ts";
 import { loadSettings, type Settings } from "./lib/env.ts";
 import { logError } from "./lib/log.ts";
+import type { Prompts } from "./lib/prompts.ts";
 import { dohResolver } from "./lib/safe-fetch.ts";
 import { JOB_HANDLERS } from "./services/handlers.ts";
 import { enqueue, runJob, sweepJobs } from "./services/jobs.ts";
@@ -19,6 +25,21 @@ function cfQueue(binding: Bindings["JOBS"]): JobQueue {
   };
 }
 
+/** Bundled as text by the [[rules]] entry in wrangler.toml. */
+const prompts: Prompts = {
+  scoring: scoringPrompt,
+  outreach: outreachPrompt,
+  reviewSummary: reviewSummaryPrompt,
+  assistant: assistantPrompt,
+};
+
+const io = (s: Settings) => ({
+  http: fetch,
+  resolve: dohResolver(),
+  prompts,
+  email: s.env.SMTP_URL ? smtpSender(s.env.SMTP_URL, s.config.email.timeoutMs) : null,
+});
+
 let settings: Settings | null = null;
 let app: ReturnType<typeof createApp> | null = null;
 const getSettings = (env: Bindings) => {
@@ -35,8 +56,7 @@ function runtime(env: Bindings): { rt: Runtime; close: () => Promise<void> } {
       db,
       settings: s,
       queue: cfQueue(env.JOBS),
-      http: fetch,
-      resolve: dohResolver(),
+      ...io(s),
       now: () => new Date(),
       placesLimiter: placesLimiter(s.config.places.ratePerSecond),
     },
@@ -54,7 +74,7 @@ export default {
           const { db, close } = createNeonDb(s.env.DATABASE_URL);
           return { db, settings: s, release: close, queue: cfQueue(env.JOBS) };
         },
-        { http: fetch, resolve: dohResolver() },
+        io(s),
       );
     }
     return app.fetch(request, env, ctx);

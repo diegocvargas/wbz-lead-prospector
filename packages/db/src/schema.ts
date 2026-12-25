@@ -1,18 +1,26 @@
 import {
   AUDIT_STATUSES,
   CAMPAIGN_STATUSES,
+  CHANNELS,
   DEDUPE_RULES,
+  DRAFT_STATUSES,
+  type DraftIssue,
   JOB_KINDS,
   JOB_STATUSES,
   LEAD_SOURCES,
+  MESSAGE_STATUSES,
   PLATFORMS,
+  type ScorePoint,
   STAGES,
   SUPPRESSION_KINDS,
+  TIERS,
 } from "@wbz/core";
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
+  boolean,
   check,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -30,12 +38,16 @@ export const leadSourceEnum = pgEnum("lead_source", LEAD_SOURCES);
 export const suppressionKindEnum = pgEnum("suppression_kind", SUPPRESSION_KINDS);
 export const dedupeRuleEnum = pgEnum("dedupe_rule", DEDUPE_RULES);
 export const dedupeStatusEnum = pgEnum("dedupe_status", ["pending", "dismissed", "grouped"]);
-export const actorEnum = pgEnum("actor", ["system", "diego"]);
+export const actorEnum = pgEnum("actor", ["system", "user"]);
 export const campaignStatusEnum = pgEnum("campaign_status", CAMPAIGN_STATUSES);
 export const jobKindEnum = pgEnum("job_kind", JOB_KINDS);
 export const jobStatusEnum = pgEnum("job_status", JOB_STATUSES);
 export const auditStatusEnum = pgEnum("audit_status", AUDIT_STATUSES);
 export const platformEnum = pgEnum("platform", PLATFORMS);
+export const tierEnum = pgEnum("tier", TIERS);
+export const channelEnum = pgEnum("channel", CHANNELS);
+export const draftStatusEnum = pgEnum("draft_status", DRAFT_STATUSES);
+export const messageStatusEnum = pgEnum("message_status", MESSAGE_STATUSES);
 export const importOutcomeEnum = pgEnum("import_outcome", ["created", "merged", "review", "suppressed", "invalid"]);
 
 const timestamps = {
@@ -81,6 +93,10 @@ export const companies = pgTable(
     /** Cache of the latest audit, for list filters. */
     platform: platformEnum("platform"),
     lastAuditedAt: timestamp("last_audited_at", { withTimezone: true }),
+    /** Cache of the latest row in `scores`, for list filters and sorting. */
+    tier: tierEnum("tier"),
+    priority: integer("priority"),
+    scoredAt: timestamp("scored_at", { withTimezone: true }),
     stage: stageEnum("stage").notNull().default("discovered"),
     source: leadSourceEnum("source").notNull(),
     ...timestamps,
@@ -92,6 +108,7 @@ export const companies = pgTable(
     index("companies_phone_idx").on(t.phoneE164),
     index("companies_city_idx").on(t.cityNormalized),
     index("companies_stage_idx").on(t.stage),
+    index("companies_priority_idx").on(t.priority, t.id),
     uniqueIndex("companies_place_id_key").on(t.placeId),
     index("companies_group_idx").on(t.groupId),
     check("companies_group_not_self", sql`${t.groupId} <> ${t.id}`),
@@ -244,6 +261,9 @@ export const campaigns = pgTable(
     placesRequestsUsed: integer("places_requests_used").notNull().default(0),
     /** Estimated list-price spend in USD (free monthly usage not subtracted). */
     estCostUsd: real("est_cost_usd").notNull().default(0),
+    /** Claude budget of this campaign's leads. Checked before each call. */
+    llmBudgetUsd: doublePrecision("llm_budget_usd").notNull().default(5),
+    llmCostUsd: doublePrecision("llm_cost_usd").notNull().default(0),
     ...timestamps,
   },
   (t) => [
@@ -383,4 +403,173 @@ export const findings = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("findings_audit_idx").on(t.auditId), index("findings_company_idx").on(t.companyId)],
+);
+
+/** One scoring run. The latest one is cached on `companies` (tier, priority, scored_at). */
+export const scores = pgTable(
+  "scores",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    auditId: uuid("audit_id").references(() => audits.id, { onDelete: "set null" }),
+    fitRules: integer("fit_rules").notNull(),
+    payRules: integer("pay_rules").notNull(),
+    breakdown: jsonb("breakdown").$type<ScorePoint[]>().notNull(),
+    fitAdjust: integer("fit_adjust").notNull().default(0),
+    payAdjust: integer("pay_adjust").notNull().default(0),
+    fit: integer("fit").notNull(),
+    pay: integer("pay").notNull(),
+    priority: integer("priority").notNull(),
+    tier: tierEnum("tier").notNull(),
+    bestOffer: text("best_offer", { enum: ["website", "ecommerce", "automation"] }).notNull(),
+    /** Did the LLM adjust it, and if not, why. */
+    llmStatus: text("llm_status", { enum: ["ok", "off", "budget", "failed"] }).notNull(),
+    llmTier: tierEnum("llm_tier"),
+    reason: text("reason"),
+    model: text("model"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("scores_company_idx").on(t.companyId, t.createdAt)],
+);
+
+/** A message the model wrote and the operator decides on. Nothing leaves without an approved draft. */
+export const drafts = pgTable(
+  "drafts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    /** Versions A and B written together. */
+    generationId: uuid("generation_id").notNull(),
+    channel: channelEnum("channel").notNull(),
+    variant: text("variant", { enum: ["A", "B"] }).notNull(),
+    /** 0 = first contact. Follow-ups (M5) are 1 and 2. */
+    step: integer("step").notNull().default(0),
+    status: draftStatusEnum("status").notNull().default("pending"),
+    subject: text("subject"),
+    body: text("body").notNull(),
+    /** What the model wrote, kept when the operator edits it. */
+    originalSubject: text("original_subject"),
+    originalBody: text("original_body"),
+    angle: text("angle"),
+    rationale: text("rationale"),
+    /** Copied, so the evidence survives a new audit. */
+    findingsUsed: jsonb("findings_used").$type<{ code: string; text: string }[]>().notNull().default([]),
+    issues: jsonb("issues").$type<DraftIssue[]>().notNull().default([]),
+    /** Tracking code inside the wa.me link; the WhatsApp agent (M4) finds the lead by it. */
+    refCode: text("ref_code").notNull(),
+    model: text("model"),
+    operatorNote: text("operator_note"),
+    rejectReason: text("reject_reason"),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("drafts_ref_code_key").on(t.refCode),
+    uniqueIndex("drafts_generation_variant_key").on(t.generationId, t.variant),
+    index("drafts_status_idx").on(t.status, t.channel),
+    index("drafts_company_idx").on(t.companyId, t.createdAt),
+  ],
+);
+
+/** Outbox: an approved draft on its way out. One per draft, so a draft can never go out twice. */
+export const messages = pgTable(
+  "messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    draftId: uuid("draft_id")
+      .notNull()
+      .references(() => drafts.id, { onDelete: "cascade" }),
+    channel: channelEnum("channel").notNull(),
+    status: messageStatusEnum("status").notNull().default("queued"),
+    /** Email address, Instagram handle or LinkedIn URL. */
+    recipient: text("recipient").notNull(),
+    subject: text("subject"),
+    body: text("body").notNull(),
+    /** Why it is waiting, blocked or failed. */
+    statusReason: text("status_reason"),
+    providerId: text("provider_id"),
+    /** Set right before the SMTP call. Counts against the daily cap. */
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("messages_draft_key").on(t.draftId),
+    index("messages_status_idx").on(t.status, t.channel),
+    index("messages_company_idx").on(t.companyId),
+    index("messages_claimed_idx").on(t.claimedAt),
+    index("messages_created_idx").on(t.createdAt, t.id),
+  ],
+);
+
+/** Every Claude call: tokens and cost. No prompt or answer text. */
+export const llmCalls = pgTable(
+  "llm_calls",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    purpose: text("purpose", { enum: ["score", "draft", "review_summary", "assistant"] }).notNull(),
+    model: text("model").notNull(),
+    companyId: uuid("company_id").references(() => companies.id, { onDelete: "set null" }),
+    campaignId: uuid("campaign_id").references(() => campaigns.id, { onDelete: "set null" }),
+    inputTokens: integer("input_tokens").notNull(),
+    outputTokens: integer("output_tokens").notNull(),
+    cacheWriteTokens: integer("cache_write_tokens").notNull(),
+    cacheReadTokens: integer("cache_read_tokens").notNull(),
+    costUsd: doublePrecision("cost_usd").notNull(),
+    ok: boolean("ok").notNull(),
+    /** stop_reason or the validation problem. Never model text. */
+    note: text("note"),
+    durationMs: integer("duration_ms").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("llm_calls_created_idx").on(t.createdAt), index("llm_calls_campaign_idx").on(t.campaignId)],
+);
+
+/** Append-only: who did what. `details` holds ids, counts and reasons, never contact data or message text. */
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    actor: actorEnum("actor").notNull(),
+    action: text("action").notNull(),
+    entityType: text("entity_type").notNull(),
+    entityId: uuid("entity_id"),
+    details: jsonb("details").$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("audit_log_created_idx").on(t.createdAt), index("audit_log_entity_idx").on(t.entityId)],
+);
+
+export const assistantChats = pgTable(
+  "assistant_chats",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: text("title").notNull(),
+    ...timestamps,
+  },
+  (t) => [index("assistant_chats_updated_idx").on(t.updatedAt)],
+);
+
+export const assistantMessages = pgTable(
+  "assistant_messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => assistantChats.id, { onDelete: "cascade" }),
+    role: text("role", { enum: ["user", "assistant"] }).notNull(),
+    text: text("text").notNull(),
+    /** Leads whose data this answer used; deleting one of them deletes the chat (LGPD). */
+    leadIds: jsonb("lead_ids").$type<string[]>().notNull().default([]),
+    tools: jsonb("tools").$type<string[]>().notNull().default([]),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("assistant_messages_chat_idx").on(t.chatId, t.createdAt)],
 );

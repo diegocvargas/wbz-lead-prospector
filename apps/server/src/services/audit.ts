@@ -6,7 +6,9 @@ import {
   type HtmlChecks,
   normalizeText,
   type PageSpeedResult,
+  pageEmails,
   pageText,
+  pickBusinessEmail,
 } from "@wbz/core";
 import { audits, campaignCompanies, companies, fieldSources, findings, stageEvents } from "@wbz/db";
 import { and, desc, eq, isNull } from "drizzle-orm";
@@ -14,6 +16,7 @@ import { logError } from "../lib/log.ts";
 import { SafeFetchError, safeFetch } from "../lib/safe-fetch.ts";
 import { BudgetExhaustedError, pagespeed, placeReviewSignals } from "./google.ts";
 import type { Runtime } from "./runtime.ts";
+import { queueScore } from "./scoring.ts";
 
 const HTML_EXCERPT_BYTES = 100_000;
 
@@ -49,7 +52,7 @@ export async function runAudit(rt: Runtime, payload: Record<string, unknown>) {
     notes.push(`reviews skipped: fewer than ${cfg.places.reviewSignalsMinReviews} Google reviews`);
   } else if (canReadReviews && company.placeId && campaignId) {
     try {
-      reviews = await placeReviewSignals(rt, company.placeId, campaignId);
+      reviews = await placeReviewSignals(rt, company.placeId, campaignId, companyId);
     } catch (err) {
       if (!(err instanceof BudgetExhaustedError)) logError(err, { step: "reviews", company: companyId });
       notes.push(err instanceof BudgetExhaustedError ? "reviews skipped: campaign cap reached" : "reviews failed");
@@ -65,6 +68,7 @@ export async function runAudit(rt: Runtime, payload: Record<string, unknown>) {
   let brokenLinks: AuditFacts["brokenLinks"] = null;
   let confirmName = false;
   let confirmPhone = false;
+  let siteEmail: string | null = null;
 
   if (company.websiteUrl) {
     const fetchOpts = {
@@ -94,6 +98,13 @@ export async function runAudit(rt: Runtime, payload: Record<string, unknown>) {
             (html.phoneDigits.some((d) => d.endsWith(phoneDigits)) ||
               res.body.replace(/\D/g, "").includes(phoneDigits)),
         );
+        // The published business address: on the homepage, or else on the contact page.
+        siteEmail = pickBusinessEmail(html.emails, company.domain);
+        if (!siteEmail && !company.email) {
+          const contactPage = html.internalLinks.find((l) => /contato|contact|fale-?conosco/i.test(l));
+          const page = contactPage ? await safeFetch(contactPage, fetchOpts).catch(() => null) : null;
+          if (page && page.status < 400) siteEmail = pickBusinessEmail(pageEmails(page.body), company.domain);
+        }
         brokenLinks = await checkLinks(html.internalLinks.slice(0, cfg.audit.linkSample), fetchOpts);
       }
     } catch (err) {
@@ -165,6 +176,13 @@ export async function runAudit(rt: Runtime, payload: Record<string, unknown>) {
         .where(and(eq(companies.id, companyId), isNull(companies.instagramHandle)));
       confirmed.push({ field: "instagramHandle", value: handle });
     }
+    if (siteEmail && !company.email) {
+      await tx
+        .update(companies)
+        .set({ email: siteEmail })
+        .where(and(eq(companies.id, companyId), isNull(companies.email)));
+      confirmed.push({ field: "email", value: siteEmail });
+    }
     if (confirmed.length) {
       await tx.insert(fieldSources).values(
         confirmed.map((c) => ({
@@ -203,6 +221,8 @@ export async function runAudit(rt: Runtime, payload: Record<string, unknown>) {
       });
     }
   });
+  // Keyed by time: a re-run of the audit scores again.
+  await queueScore(rt, companyId, `score:${companyId}:${now.getTime()}`);
 }
 
 /** HEAD each link (GET if HEAD is refused); 404/410 and 5xx count as broken. Four at a time. */

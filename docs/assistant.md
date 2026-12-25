@@ -17,8 +17,8 @@ It is a different bot from the WhatsApp qualifier, which talks to leads. This on
 
 | Step | What ships | Milestone |
 | --- | --- | --- |
-| 0. Groundwork | Already planned: LLM client with cost logging, Zod output validation, audit log | M3 |
-| 1. Read-only assistant | `/assistant` page and a side panel on the lead page. Tools: `search_leads(filters)`, `get_lead(id)` (findings, scores, timeline), `list_drafts(status)`, `get_pipeline_counts()`. The answer renders on the server after a plain form POST (no JS needed). Fixture tests for each tool, plus an eval set of 15 typical questions | M3 (after the Approval queue) |
+| 0. Groundwork | Already planned: LLM client with cost logging, Zod output validation, audit log | M3 ✅ |
+| 1. Read-only assistant | `/assistant` page and a side panel on the lead page. Tools: `search_leads(filters)`, `get_lead(id)` (findings, scores, timeline), `list_drafts(status)`, `get_pipeline_counts()`. The answer renders on the server after a plain form POST (no JS needed). Fixture tests for each tool, plus an eval set of 15 typical questions | M3 ✅ (eval against the real model pending: needs an API key, `pnpm eval:assistant`) |
 | 2. Proposals and conversations | Tools `propose_stage_change`, `propose_note`, `propose_regenerate_draft(note)` returning confirm buttons. `summarize_conversation(lead_id)` for WhatsApp threads. Answers stream over SSE through `app.js` | M4 |
 | 3. Insights | `get_metrics(range, group_by)` and `get_costs(range)`. A "what should I do today?" answer built from the Today data. Optional: the same assistant in the Telegram bot, allowed only for Diego's chat id, read-only | M5 |
 | 4. Gamification hooks | The assistant can explain progress and suggest the next action that earns points (see [dashboard.md](dashboard.md#gamification-placeholder)) | M6 |
@@ -26,7 +26,7 @@ It is a different bot from the WhatsApp qualifier, which talks to leads. This on
 ## Definition of done per step
 
 - Every tool has a unit test with recorded fixtures, plus a test that write tools return only proposals.
-- The eval set (question → expected facts) runs in CI against fixtures with a mocked model, and manually against the real model before merge.
+- Tools are tested in CI against a seeded database with a mocked model. The eval set (question → expected facts, `apps/server/evals/`) runs by hand against the real model, because it costs money: `pnpm eval:assistant`.
 - Run the `security-review` skill on the diff.
 
 ## Sources

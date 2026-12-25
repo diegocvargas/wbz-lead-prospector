@@ -1,4 +1,5 @@
 import { DomUtils, parseDocument } from "htmlparser2";
+import { normalizeEmail } from "./normalize.ts";
 import type { Platform } from "./stages.ts";
 
 /** What a homepage tells us, extracted from its HTML. Pure: the fetch happens elsewhere. */
@@ -21,6 +22,8 @@ export interface HtmlChecks {
   /** Digits of tel: links, used to confirm the phone found elsewhere. */
   phoneDigits: string[];
   instagramHandles: string[];
+  /** Addresses the business publishes on the page (mailto: links and visible text). */
+  emails: string[];
 }
 
 const PLATFORM_SIGNS: [Platform, RegExp][] = [
@@ -190,7 +193,31 @@ export function extractHtmlChecks(
           .filter((h) => /^[a-z0-9._]{1,30}$/.test(h) && !["p", "reel", "explore", "stories"].includes(h)),
       ),
     ],
+    emails: publishedEmails(links, text),
   };
+}
+
+/** Business addresses shown on a page. Links first: they are the ones meant to be used. */
+function publishedEmails(links: string[], text: string): string[] {
+  const mailto = links
+    .filter((h) => /^mailto:/i.test(h))
+    .map((h) => {
+      try {
+        return decodeURIComponent(h.slice(7).split("?")[0] ?? "");
+      } catch {
+        return "";
+      }
+    });
+  const inText = text.slice(0, 200_000).match(/[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{2,63}){1,4}/g) ?? [];
+  const all = [...mailto, ...inText].map((e) => normalizeEmail(e)).filter((e): e is string => e != null);
+  return [...new Set(all)].slice(0, 10);
+}
+
+/** Emails published on another page of the same site (the contact page). */
+export function pageEmails(html: string): string[] {
+  const doc = parseDocument(html, { lowerCaseTags: true, lowerCaseAttributeNames: true });
+  const links = DomUtils.getElementsByTagName("a", doc, true).map((a) => a.attribs.href?.trim() ?? "");
+  return publishedEmails(links, visibleText(doc));
 }
 
 function clean(s: string | null | undefined): string | null {

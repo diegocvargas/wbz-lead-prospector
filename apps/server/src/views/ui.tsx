@@ -17,6 +17,8 @@ export function PageHeader(props: { title: string; count?: number | undefined; a
 export interface SelectFilter {
   name: string;
   label: string;
+  /** Text of the empty option. */
+  any?: string;
   values: readonly (string | [value: string, label: string])[];
 }
 
@@ -39,7 +41,7 @@ export function FilterBar(props: {
         <label>
           {s.label}
           <select name={s.name}>
-            <option value="">all</option>
+            <option value="">{s.any ?? "all"}</option>
             {s.values.map((v) => {
               const [value, label] = Array.isArray(v) ? v : [v, v];
               return (
@@ -61,14 +63,20 @@ export function EmptyState(props: { children: Child }) {
   return <div class="empty">{props.children}</div>;
 }
 
-/** Cursor = "<epoch ms>.<uuid>" of the last row: no PII, stable under inserts. */
-export function encodeCursor(t: Date, id: string) {
-  return `${t.getTime()}.${id}`;
+/** Cursor = "<number>.<uuid>" of the last row (epoch ms, or a priority): no PII, stable under inserts. */
+export function encodeCursor(n: number, id: string) {
+  return `${n}.${id}`;
 }
 
-export function decodeCursor(raw: string | undefined): { t: Date; id: string } | undefined {
-  const m = raw ? /^(\d{1,15})\.([0-9a-f-]{36})$/.exec(raw) : null;
-  return m ? { t: new Date(Number(m[1])), id: m[2] as string } : undefined;
+export function decodeCursor(raw: string | undefined): { n: number; id: string } | undefined {
+  const m = raw ? /^(-?\d{1,15})\.([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(raw) : null;
+  return m ? { n: Number(m[1]), id: m[2] as string } : undefined;
+}
+
+/** The same cursor for lists ordered by time. */
+export function decodeTimeCursor(raw: string | undefined): { t: Date; id: string } | undefined {
+  const c = decodeCursor(raw);
+  return c ? { t: new Date(c.n), id: c.id } : undefined;
 }
 
 export function KeysetPager(props: {
@@ -89,3 +97,32 @@ export function KeysetPager(props: {
 export function Badge(props: { kind?: string; children: Child }) {
   return <span class={`badge ${props.kind ?? ""}`}>{props.children}</span>;
 }
+
+/** Used vs cap as a bar (inline SVG would need a style attr; a <meter> is native and accessible). */
+export function Meter(p: { used: number; cap: number; label: string; format?: (n: number) => string }) {
+  const f = p.format ?? String;
+  return (
+    <span class="meter">
+      <meter min={0} max={p.cap || 1} value={p.used} high={p.cap * 0.8} optimum={0} aria-label={p.label} /> {f(p.used)}{" "}
+      / {f(p.cap)}
+    </span>
+  );
+}
+
+/** Problems that keep something from running, with what to do about them. */
+export function Blockers(p: { title: string; items: string[] }) {
+  if (!p.items.length) return null;
+  return (
+    <div class="flash error" role="alert">
+      <strong>{p.title}</strong>
+      <ul>
+        {p.items.map((b) => (
+          <li>{b}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export const TierBadge = (p: { tier: string | null }) =>
+  p.tier ? <Badge kind={`tier-${p.tier}`}>{p.tier}</Badge> : <span class="muted">—</span>;

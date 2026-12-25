@@ -1,5 +1,7 @@
 import type { Db } from "@wbz/db";
+import type { EmailSender } from "../lib/email.ts";
 import type { Settings } from "../lib/env.ts";
+import type { Prompts } from "../lib/prompts.ts";
 import { TokenBucket } from "../lib/rate-limit.ts";
 import type { FetchLike, Resolver } from "../lib/safe-fetch.ts";
 
@@ -19,6 +21,10 @@ export interface Runtime {
   resolve: Resolver;
   now: () => Date;
   placesLimiter: TokenBucket;
+  /** Contents of /prompts, loaded by the entry point (files on Node, bundled text on Workers). */
+  prompts: Prompts;
+  /** Null when SMTP is not configured: messages then wait in the outbox. */
+  email: EmailSender | null;
 }
 
 const limiters = new Map<number, TokenBucket>();

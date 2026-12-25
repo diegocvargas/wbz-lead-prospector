@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.tsx";
 import { loadSettings } from "../src/lib/env.ts";
 import { ManualQueue } from "../src/services/runtime.ts";
-import { drain, fakeResolver, googleAndSites, makeRuntime } from "./fakes.ts";
+import { drain, googleAndSites, makeRuntime, testIo } from "./fakes.ts";
 import { SECRET, TEST_DB_URL, useTestDb } from "./helpers.ts";
 
 const db = useTestDb();
@@ -23,7 +23,7 @@ function makeApp(extra: Record<string, string> = { GOOGLE_API_KEY: GOOGLE_KEY })
   });
   const queue = new ManualQueue();
   const { http } = googleAndSites();
-  const app = createApp(settings, async () => ({ db, settings, queue }), { http, resolve: fakeResolver });
+  const app = createApp(settings, async () => ({ db, settings, queue }), testIo(http));
   return { app, queue, http };
 }
 

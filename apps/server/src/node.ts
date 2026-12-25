@@ -3,8 +3,10 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createNodeDb } from "@wbz/db/node";
 import { createApp } from "./app.tsx";
+import { smtpSender } from "./lib/email.ts";
 import { loadSettings } from "./lib/env.ts";
 import { logError } from "./lib/log.ts";
+import { loadPrompts } from "./lib/prompts-node.ts";
 import { nodeResolver } from "./lib/safe-fetch.ts";
 import { JOB_HANDLERS } from "./services/handlers.ts";
 import { enqueue, sweepJobs } from "./services/jobs.ts";
@@ -17,17 +19,22 @@ if (existsSync(envFile)) process.loadEnvFile(envFile);
 const settings = loadSettings(process.env);
 const { db, close } = createNodeDb(settings.env.DATABASE_URL);
 const queue = new MemoryQueue(JOB_HANDLERS);
+const io = {
+  http: fetch,
+  resolve: nodeResolver,
+  prompts: loadPrompts(),
+  email: settings.env.SMTP_URL ? smtpSender(settings.env.SMTP_URL, settings.config.email.timeoutMs) : null,
+};
 const rt: Runtime = {
   db,
   settings,
   queue,
-  http: fetch,
-  resolve: nodeResolver,
+  ...io,
   now: () => new Date(),
   placesLimiter: placesLimiter(settings.config.places.ratePerSecond),
 };
 queue.bind(rt);
-const app = createApp(settings, async () => ({ db, settings, queue }), { http: fetch, resolve: nodeResolver });
+const app = createApp(settings, async () => ({ db, settings, queue }), io);
 
 const port = Number(process.env.PORT ?? 8787);
 const server = serve({ fetch: app.fetch, port, hostname: process.env.HOST ?? "127.0.0.1" }, (info) => {

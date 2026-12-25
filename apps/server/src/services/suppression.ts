@@ -1,0 +1,135 @@
+import { CONTACTABLE_STAGES, hashSuppressionKey, type SuppressionKey } from "@wbz/core";
+import {
+  companies,
+  contacts,
+  type Db,
+  type DbOrTx,
+  drafts,
+  messages,
+  stageEvents,
+  suppressions,
+  type Tx,
+} from "@wbz/db";
+import { and, eq, inArray, or } from "drizzle-orm";
+import type { OptOutToken } from "../lib/optout-token.ts";
+import { logAction } from "./audit-log.ts";
+
+type Company = typeof companies.$inferSelect;
+
+/** The lead plus every unit of its group: an opt-out from one covers them all (ADR-0006). */
+export async function groupMembers(db: DbOrTx, company: { id: string; groupId: string | null }): Promise<Company[]> {
+  const head = company.groupId ?? company.id;
+  return db
+    .select()
+    .from(companies)
+    .where(or(eq(companies.id, head), eq(companies.groupId, head)));
+}
+
+async function keysOf(db: DbOrTx, members: Company[]): Promise<SuppressionKey[]> {
+  const ids = members.map((m) => m.id);
+  const people = ids.length ? await db.select().from(contacts).where(inArray(contacts.companyId, ids)) : [];
+  const raw = [
+    ...members.flatMap((m) => [
+      { kind: "email" as const, value: m.email },
+      { kind: "phone" as const, value: m.phoneE164 },
+      { kind: "domain" as const, value: m.domain },
+      { kind: "cnpj" as const, value: m.cnpj },
+    ]),
+    ...people.flatMap((p) => [
+      { kind: "email" as const, value: p.email },
+      { kind: "phone" as const, value: p.phoneE164 },
+    ]),
+  ];
+  return raw.filter((k): k is SuppressionKey => Boolean(k.value));
+}
+
+export type Contactable = { ok: true } | { ok: false; reason: string };
+
+/**
+ * May we write to this lead? Checked before every draft and again right
+ * before every send: suppression list and group opt-outs, by every key we
+ * hold for the lead, its contacts and its branches.
+ */
+export async function checkContactable(db: DbOrTx, company: Company, secret: string): Promise<Contactable> {
+  const members = await groupMembers(db, company);
+  if (members.some((m) => m.stage === "opted_out")) return { ok: false, reason: "the lead opted out" };
+  const hashes = await Promise.all((await keysOf(db, members)).map((k) => hashSuppressionKey(k, secret)));
+  if (hashes.length) {
+    const [hit] = await db
+      .select({ id: suppressions.id })
+      .from(suppressions)
+      .where(inArray(suppressions.valueHash, hashes))
+      .limit(1);
+    if (hit) return { ok: false, reason: "on the opt-out list" };
+  }
+  if (!CONTACTABLE_STAGES.includes(company.stage))
+    return { ok: false, reason: `the lead is already "${company.stage}"` };
+  return { ok: true };
+}
+
+/**
+ * Opt a lead out for good: its keys and its branches' go on the suppression
+ * list, every unit moves to `opted_out`, pending drafts are dropped and
+ * queued messages cancelled. Safe to call twice.
+ */
+export async function optOutLead(
+  tx: Tx,
+  companyId: string,
+  opts: { secret: string; reason: string; actor: "user" | "system" },
+): Promise<number> {
+  const [company] = await tx.select().from(companies).where(eq(companies.id, companyId));
+  if (!company) return 0;
+  const members = await groupMembers(tx, company);
+  for (const key of await keysOf(tx, members)) {
+    await tx
+      .insert(suppressions)
+      .values({ kind: key.kind, valueHash: await hashSuppressionKey(key, opts.secret), reason: opts.reason })
+      .onConflictDoNothing();
+  }
+  const ids = members.map((m) => m.id);
+  // Leads are locked before their drafts and messages, in the same order as an approval.
+  const locked = await tx
+    .select({ id: companies.id, stage: companies.stage })
+    .from(companies)
+    .where(inArray(companies.id, ids))
+    .orderBy(companies.id)
+    .for("update");
+  const moved = locked.filter((m) => m.stage !== "opted_out");
+  await stopOutreach(tx, ids, "the lead opted out");
+  for (const m of moved) {
+    await tx.update(companies).set({ stage: "opted_out" }).where(eq(companies.id, m.id));
+    await tx.insert(stageEvents).values({
+      companyId: m.id,
+      fromStage: m.stage,
+      toStage: "opted_out",
+      actor: opts.actor,
+      note: opts.reason,
+    });
+  }
+  if (moved.length) {
+    await logAction(tx, "lead.opt_out", { type: "lead", id: companyId }, { units: moved.length }, opts.actor);
+  }
+  return moved.length;
+}
+
+/** Drop pending drafts and cancel messages that have not started to go out. */
+export async function stopOutreach(tx: DbOrTx, companyIds: string[], reason: string) {
+  if (!companyIds.length) return;
+  await tx
+    .update(drafts)
+    .set({ status: "superseded", decidedAt: new Date() })
+    .where(and(inArray(drafts.companyId, companyIds), eq(drafts.status, "pending")));
+  await tx
+    .update(messages)
+    .set({ status: "cancelled", statusReason: reason })
+    .where(and(inArray(messages.companyId, companyIds), eq(messages.status, "queued")));
+}
+
+/** The person clicked the link in an email. Works even if the lead was deleted or merged since. */
+export async function optOutByToken(db: Db, token: OptOutToken, secret: string) {
+  const reason = `clicked the opt-out link (${token.channel})`;
+  await db.transaction(async (tx) => {
+    await tx.insert(suppressions).values({ kind: "email", valueHash: token.emailHash, reason }).onConflictDoNothing();
+    await optOutLead(tx, token.companyId, { secret, reason, actor: "system" });
+  });
+}

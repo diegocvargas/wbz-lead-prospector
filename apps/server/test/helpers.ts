@@ -18,7 +18,8 @@ export function useTestDb(): Db {
     await db.execute(sql`
       truncate companies, contacts, field_sources, imports, import_rows,
                dedupe_candidates, suppressions, stage_events, campaigns, discovery_queries,
-               campaign_companies, jobs, api_cache, audits, findings restart identity cascade`);
+               campaign_companies, jobs, api_cache, audits, findings,
+               scores, drafts, messages, llm_calls, audit_log, assistant_chats, assistant_messages restart identity cascade`);
   });
   afterAll(close);
   return db;

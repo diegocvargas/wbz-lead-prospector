@@ -10,6 +10,21 @@ export type JobHandler = (
   job: typeof jobs.$inferSelect,
 ) => Promise<void>;
 
+/**
+ * Thrown by a handler that cannot run yet for a reason that is not a failure
+ * (daily cap, budget, closed window). The job goes back to pending without
+ * using up an attempt; the cron sweep picks it up when it is due.
+ */
+export class DeferJobError extends Error {
+  constructor(
+    readonly until: Date,
+    reason: string,
+  ) {
+    super(reason);
+    this.name = "DeferJobError";
+  }
+}
+
 export interface EnqueueInput {
   kind: JobKind;
   /** Same key = same work: a second enqueue is a no-op. */
@@ -74,6 +89,18 @@ export async function runJob(
       .where(eq(jobs.id, job.id));
     return "succeeded";
   } catch (err) {
+    if (err instanceof DeferJobError) {
+      await rt.db
+        .update(jobs)
+        .set({
+          status: "pending",
+          attempts: sql`greatest(${jobs.attempts} - 1, 0)`,
+          runAfter: err.until,
+          lastError: `Waiting: ${err.message}`.slice(0, 500),
+        })
+        .where(eq(jobs.id, job.id));
+      return "pending";
+    }
     const message = errorSummary(err);
     logError(err, { job: job.id, kind: job.kind, attempt: job.attempts });
     if (job.attempts >= job.maxAttempts) {

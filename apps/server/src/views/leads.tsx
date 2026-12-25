@@ -1,14 +1,39 @@
-import { PLATFORMS, STAGES } from "@wbz/core";
-import type { audits, companies, contacts, fieldSources, findings, importRows, stageEvents } from "@wbz/db";
+import { PLATFORMS, STAGES, TIERS } from "@wbz/core";
+import type {
+  audits,
+  companies,
+  contacts,
+  fieldSources,
+  findings,
+  importRows,
+  messages,
+  scores,
+  stageEvents,
+} from "@wbz/db";
+import type { Draft } from "../services/drafts.ts";
+import { AskForm } from "./assistant.tsx";
 import { Flash, fmtDate, fmtNumber, Layout } from "./layout.tsx";
-import { Badge, EmptyState, FilterBar, KeysetPager, PageHeader } from "./ui.tsx";
+import { DraftsTab, ScoresTab } from "./lead-outreach.tsx";
+import { Badge, EmptyState, FilterBar, KeysetPager, PageHeader, TierBadge } from "./ui.tsx";
 
 type Company = typeof companies.$inferSelect;
 
 export interface LeadListProps {
   rows: Pick<
     Company,
-    "id" | "name" | "city" | "state" | "niche" | "domain" | "stage" | "source" | "platform" | "groupId" | "createdAt"
+    | "id"
+    | "name"
+    | "city"
+    | "state"
+    | "niche"
+    | "domain"
+    | "stage"
+    | "source"
+    | "platform"
+    | "groupId"
+    | "tier"
+    | "priority"
+    | "createdAt"
   >[];
   total: number;
   next: string | null;
@@ -45,6 +70,7 @@ export function LeadList(p: LeadListProps) {
         filters={p.filters}
         search={{ placeholder: "name, domain, email" }}
         selects={[
+          { name: "tier", label: "Tier", values: TIERS },
           { name: "stage", label: "Stage", values: STAGES },
           { name: "niche", label: "Niche", values: p.options.niches },
           { name: "city", label: "City", values: p.options.cities },
@@ -63,6 +89,7 @@ export function LeadList(p: LeadListProps) {
             values: p.options.campaigns.map((c) => [c.id, c.name] as [string, string]),
           },
           { name: "source", label: "Source", values: p.options.sources },
+          { name: "sort", label: "Order", any: "newest first", values: [["priority", "best priority first"]] },
         ]}
       />
       {p.rows.length === 0 ? (
@@ -83,6 +110,7 @@ export function LeadList(p: LeadListProps) {
           <thead>
             <tr>
               <th scope="col">Company</th>
+              <th scope="col">Tier</th>
               <th scope="col">City</th>
               <th scope="col">Niche</th>
               <th scope="col">Domain</th>
@@ -98,6 +126,9 @@ export function LeadList(p: LeadListProps) {
                 <td>
                   <a href={`/leads/${r.id}`}>{r.name}</a>
                   {r.groupId && <span class="small muted"> · branch</span>}
+                </td>
+                <td class="nowrap">
+                  <TierBadge tier={r.tier} /> {r.priority}
                 </td>
                 <td>{[r.city, r.state].filter(Boolean).join(" / ")}</td>
                 <td>{r.niche}</td>
@@ -118,6 +149,8 @@ export function LeadList(p: LeadListProps) {
   );
 }
 
+export const LEAD_TABS = ["overview", "audit", "scores", "drafts"] as const;
+
 export interface LeadPageProps {
   company: Company;
   contacts: (typeof contacts.$inferSelect)[];
@@ -126,7 +159,12 @@ export interface LeadPageProps {
   importRows: (typeof importRows.$inferSelect)[];
   campaigns: { id: string; name: string }[];
   flash?: { kind: "ok" | "error"; text: string } | null;
-  tab: "overview" | "audit";
+  tab: (typeof LEAD_TABS)[number];
+  score: typeof scores.$inferSelect | null;
+  drafts: Draft[];
+  messages: (typeof messages.$inferSelect)[];
+  draftingBlockers: string[];
+  assistantEnabled: boolean;
   group: { id: string; name: string; city: string | null; groupId: string | null; stage: string }[];
   audit: { audit: typeof audits.$inferSelect; findings: (typeof findings.$inferSelect)[] } | null;
   auditPending: boolean;
@@ -155,17 +193,47 @@ export function LeadPage(p: LeadPageProps) {
       <h1>{c.name}</h1>
       {p.flash && <Flash kind={p.flash.kind}>{p.flash.text}</Flash>}
       <nav class="tabs" aria-label="Lead sections">
-        <a href={`/leads/${c.id}`} aria-current={p.tab === "overview" ? "page" : undefined}>
-          Overview
-        </a>
-        <a href={`/leads/${c.id}?tab=audit`} aria-current={p.tab === "audit" ? "page" : undefined}>
-          Audit{p.audit ? ` (${p.audit.findings.length})` : ""}
-        </a>
+        {LEAD_TABS.map((t) => (
+          <a
+            href={`/leads/${c.id}${t === "overview" ? "" : `?tab=${t}`}`}
+            aria-current={p.tab === t ? "page" : undefined}
+          >
+            {TAB_LABEL[t]}
+            {t === "audit" && p.audit ? ` (${p.audit.findings.length})` : ""}
+            {t === "scores" && p.score ? ` (${p.score.tier})` : ""}
+            {t === "drafts" && p.drafts.length ? ` (${p.drafts.length})` : ""}
+          </a>
+        ))}
       </nav>
-      {p.tab === "audit" ? <AuditTab {...p} /> : <Overview {...p} />}
+      <div class="lead-body">
+        <div>
+          {p.tab === "audit" ? (
+            <AuditTab {...p} />
+          ) : p.tab === "scores" ? (
+            <ScoresTab leadId={c.id} score={p.score} audited={Boolean(p.audit)} optedOut={c.stage === "opted_out"} />
+          ) : p.tab === "drafts" ? (
+            <DraftsTab
+              leadId={c.id}
+              isBranch={Boolean(c.groupId)}
+              drafts={p.drafts}
+              messages={p.messages}
+              blockers={p.draftingBlockers}
+            />
+          ) : (
+            <Overview {...p} />
+          )}
+        </div>
+        <aside class="card">
+          <h2>Assistant</h2>
+          <AskForm leadId={c.id} enabled={p.assistantEnabled} />
+          {!p.assistantEnabled && <p class="small muted">Off: ANTHROPIC_API_KEY is not set.</p>}
+        </aside>
+      </div>
     </Layout>
   );
 }
+
+const TAB_LABEL = { overview: "Overview", audit: "Audit", scores: "Scores", drafts: "Drafts" } as const;
 
 function Overview(p: LeadPageProps) {
   const c = p.company;
@@ -201,25 +269,30 @@ function Overview(p: LeadPageProps) {
           <p>
             <span class="badge">{c.stage}</span>
           </p>
-          <form method="post" action={`/leads/${c.id}/stage`}>
-            <label>
-              Move to
-              <select name="stage">
-                {STAGES.map((s) => (
-                  <option value={s} selected={s === c.stage}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Note
-              <input name="note" maxlength={500} />
-            </label>
-            <p>
-              <button type="submit">Save stage</button>
-            </p>
-          </form>
+          {c.stage === "opted_out" ? (
+            <p class="muted">This lead opted out. That is permanent, so its stage can't change.</p>
+          ) : (
+            <form method="post" action={`/leads/${c.id}/stage`}>
+              <label>
+                Move to
+                <select name="stage">
+                  {STAGES.map((s) => (
+                    <option value={s} selected={s === c.stage}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Note
+                <input name="note" maxlength={500} />
+              </label>
+              <p>
+                <button type="submit">Save stage</button>
+              </p>
+              <p class="small muted">Moving to opted_out is permanent and covers every unit of the group.</p>
+            </form>
+          )}
         </section>
         <section class="card">
           <h2>Contacts</h2>
@@ -374,7 +447,7 @@ function AuditTab(p: LeadPageProps) {
     inpMs: number | null;
   } | null;
   const html = a.htmlChecks as Record<string, unknown> | null;
-  const reviews = a.reviewSignals as { reviewed: number; counts: Record<string, number> } | null;
+  const reviews = a.reviewSignals as { reviewed: number; counts: Record<string, number>; summary?: string } | null;
   return (
     <>
       <p class="muted small">
@@ -466,7 +539,8 @@ function AuditTab(p: LeadPageProps) {
           ) : (
             <p class="muted">Not checked.</p>
           )}
-          <p class="small muted">Only counts are kept; review text and names are not stored.</p>
+          {reviews?.summary && <p>{reviews.summary}</p>}
+          <p class="small muted">Review text and names are not stored. A summary is deleted after 30 days.</p>
         </section>
       </div>
       <details class="raw">

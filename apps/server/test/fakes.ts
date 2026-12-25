@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { defaultConfig } from "@wbz/core";
 import type { Db } from "@wbz/db";
+import type { EmailSender, OutgoingEmail } from "../src/lib/email.ts";
 import { loadSettings } from "../src/lib/env.ts";
+import { loadPrompts } from "../src/lib/prompts-node.ts";
 import { TokenBucket } from "../src/lib/rate-limit.ts";
 import type { FetchLike, Resolver } from "../src/lib/safe-fetch.ts";
 import { JOB_HANDLERS } from "../src/services/handlers.ts";
@@ -61,6 +63,33 @@ export function googleAndSites() {
   ]);
 }
 
+/** Records outgoing mail. Set `fail` to make the next sends throw. */
+export function fakeEmail() {
+  const sent: OutgoingEmail[] = [];
+  const box: { sent: OutgoingEmail[]; fail: Error | null; sender: EmailSender } = {
+    sent,
+    fail: null,
+    sender: {
+      async send(mail) {
+        if (box.fail) throw box.fail;
+        sent.push(mail);
+        return { providerId: "fake-1" };
+      },
+    },
+  };
+  return box;
+}
+
+export const testPrompts = loadPrompts();
+
+/** What createApp needs besides the database, with no network and no mail server unless given. */
+export const testIo = (http: FetchLike = fakeHttp([]).http, email: EmailSender | null = null) => ({
+  http,
+  resolve: fakeResolver,
+  prompts: testPrompts,
+  email,
+});
+
 export function makeRuntime(db: Db, http: FetchLike, extraEnv: Record<string, string> = {}) {
   const settings = loadSettings({
     DATABASE_URL: TEST_DB_URL,
@@ -81,6 +110,8 @@ export function makeRuntime(db: Db, http: FetchLike, extraEnv: Record<string, st
     resolve: fakeResolver,
     now: () => new Date(),
     placesLimiter: new TokenBucket(1000),
+    prompts: testPrompts,
+    email: null,
   };
   return { rt, queue };
 }
@@ -94,3 +125,79 @@ export async function drain(rt: Runtime, queue: ManualQueue, maxRounds = 50) {
   }
   throw new Error("queue did not drain");
 }
+
+const API = "https://api.anthropic.com/v1/messages";
+export const usage = {
+  input_tokens: 1000,
+  output_tokens: 200,
+  cache_creation_input_tokens: 0,
+  cache_read_input_tokens: 500,
+};
+
+/** One Messages API answer. */
+export const claudeMessage = (content: unknown[], stop_reason = "end_turn") =>
+  json({ id: "msg_test", type: "message", role: "assistant", model: "test", content, stop_reason, usage });
+export const claudeText = (value: unknown) =>
+  claudeMessage([{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }]);
+
+export interface ClaudeRequest {
+  model: string;
+  system: { text: string }[];
+  messages: { role: string; content: unknown }[];
+  tools?: { name: string }[];
+  tool_choice?: { type: string };
+  output_config?: { format?: { schema?: { properties?: Record<string, unknown> } } };
+}
+
+/** A fake Claude: `answer` gets the parsed request and its position. Other hosts still fail loudly. */
+export function fakeClaude(answer: (req: ClaudeRequest, n: number) => Response) {
+  const requests: ClaudeRequest[] = [];
+  const { http, calls } = fakeHttp([
+    [
+      API,
+      (c) => {
+        const req = JSON.parse(c.body ?? "{}") as ClaudeRequest;
+        requests.push(req);
+        return answer(req, requests.length - 1);
+      },
+    ],
+  ]);
+  return { http, calls, requests };
+}
+
+export const wants = (req: ClaudeRequest, field: string) =>
+  Boolean(req.output_config?.format?.schema?.properties?.[field]);
+
+export const SCORE_ANSWER = {
+  fit_adjust: 5,
+  pay_adjust: -3,
+  tier: "A",
+  best_offer: "automation",
+  one_line_reason: "Clínica com muitas avaliações e site lento.",
+};
+
+const version = (over: Record<string, unknown> = {}) => ({
+  subject: "Agendamentos da Sorriso",
+  body: "Oi! Vi que o site leva 9,2s para abrir no celular. Posso te mandar um vídeo de 2 minutos com 3 ajustes?\n\n{{WHATSAPP_LINK}}",
+  angle: "velocidade",
+  findings_used: ["slow_mobile"],
+  rationale: "Problema concreto.",
+  ...over,
+});
+export const draftAnswer = (a: Record<string, unknown> = {}, b: Record<string, unknown> = {}) => ({
+  version_a: version(a),
+  version_b: version({ subject: "Site no celular", angle: "clientes perdidos", ...b }),
+});
+
+/** Env that turns drafting and sending on. */
+export const OUTREACH_ENV = {
+  ANTHROPIC_API_KEY: "sk-ant-test-0123456789abcdef",
+  OUTBOUND_ENABLED: "true",
+  SMTP_URL: "smtps://user:secret-pass@smtp.test:465",
+  PUBLIC_BASE_URL: "https://app.test",
+  APP_CONFIG: JSON.stringify({
+    brand: { whatsappNumber: "+5554999990000", senderEmail: "contato@mail.webcraftz.test" },
+  }),
+};
+/** A Wednesday, noon in São Paulo: inside the sending window. */
+export const NOON = new Date("2026-12-23T15:00:00Z");

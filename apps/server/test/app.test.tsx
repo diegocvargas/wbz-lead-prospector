@@ -2,6 +2,7 @@ import { companies, dedupeCandidates } from "@wbz/db";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.tsx";
 import { loadSettings } from "../src/lib/env.ts";
+import { testIo } from "./fakes.ts";
 import { countRows, SECRET, TEST_DB_URL, useTestDb } from "./helpers.ts";
 
 const db = useTestDb();
@@ -17,7 +18,7 @@ function makeApp(extra: Record<string, string> = {}) {
     BASIC_AUTH_PASSWORD: "correct-horse-battery",
     ...extra,
   });
-  return createApp(settings, async () => ({ db, settings }));
+  return createApp(settings, async () => ({ db, settings }), testIo());
 }
 
 const app = makeApp();

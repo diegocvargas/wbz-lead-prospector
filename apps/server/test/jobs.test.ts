@@ -1,3 +1,4 @@
+import { JOB_KINDS, type JobKind } from "@wbz/core";
 import { jobs } from "@wbz/db";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
@@ -9,7 +10,7 @@ const db = useTestDb();
 
 function setup(handler: JobHandler) {
   const { rt, queue } = makeRuntime(db, fakeHttp([]).http);
-  const handlers = { discover_query: handler, audit_lead: handler, prune_expired: handler };
+  const handlers = Object.fromEntries(JOB_KINDS.map((k) => [k, handler])) as Record<JobKind, JobHandler>;
   return { rt, queue, handlers };
 }
 
