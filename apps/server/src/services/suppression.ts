@@ -5,14 +5,16 @@ import {
   type Db,
   type DbOrTx,
   drafts,
+  jobs,
   messages,
   stageEvents,
   suppressions,
   type Tx,
 } from "@wbz/db";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { OptOutToken } from "../lib/optout-token.ts";
 import { logAction } from "./audit-log.ts";
+import { queueCrmOptOuts } from "./crm-links.ts";
 
 type Company = typeof companies.$inferSelect;
 
@@ -141,6 +143,27 @@ export async function optOutByToken(db: Db, token: OptOutToken, secret: string) 
   const reason = `clicked the opt-out link (${token.channel})`;
   await db.transaction(async (tx) => {
     await tx.insert(suppressions).values({ kind: "email", valueHash: token.emailHash, reason }).onConflictDoNothing();
-    await optOutLead(tx, token.companyId, { secret, reason, actor: "system" });
+    const opts = { secret, reason, actor: "system" as const };
+    const [company] = await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, token.companyId));
+    if (company) {
+      await optOutLead(tx, company.id, opts);
+      return;
+    }
+    // Merged since: the lead that was kept has the messages, so it is found by who received them.
+    const sent = await tx
+      .selectDistinct({ companyId: messages.companyId, recipient: messages.recipient })
+      .from(messages)
+      .where(eq(messages.channel, "email"));
+    for (const m of sent) {
+      const hash = await hashSuppressionKey({ kind: "email", value: m.recipient }, secret);
+      if (hash === token.emailHash) await optOutLead(tx, m.companyId, opts);
+    }
+    // Deleted since: the CRM may still have it.
+    const [pushed] = await tx
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(eq(jobs.kind, "crm_push"), sql`${jobs.payload}->>'externalRef' = ${token.companyId}`))
+      .limit(1);
+    if (pushed) await queueCrmOptOuts(tx, [token.companyId]);
   });
 }

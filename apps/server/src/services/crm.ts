@@ -198,8 +198,11 @@ export async function runCrmPush(rt: Runtime, payload: Record<string, unknown>) 
     .from(crmLinks)
     .innerJoin(companies, eq(companies.id, crmLinks.companyId))
     .where(eq(crmLinks.externalRef, externalRef));
-  // Deleted or opted out since: the opt-out has its own job.
-  if (!row || row.company.stage === "opted_out") return;
+  // Opted out or deleted since. An earlier attempt may have created the client after the opt-out job looked for it.
+  if (!row || row.company.stage === "opted_out") {
+    if (row || (await optOutWanted(rt.db, externalRef))) await runCrmOptOut(rt, { externalRef });
+    return;
+  }
   const { company, version } = row;
   const update = (set: Partial<typeof crmLinks.$inferInsert>) =>
     rt.db.update(crmLinks).set(set).where(eq(crmLinks.externalRef, externalRef));
@@ -317,9 +320,17 @@ export async function runCrmOptOut(rt: Runtime, payload: Record<string, unknown>
   if (answer.status !== 200 && answer.status !== 404) {
     throw new ApiError("crm", answer.status, `The CRM answered HTTP ${answer.status} to an opt-out`);
   }
+  const [link] = await rt.db.select().from(crmLinks).where(eq(crmLinks.externalRef, externalRef));
+  if (!link) return;
+  // Never linked because of a possible duplicate: that client is still open to contact there.
+  const byHand = answer.status === 404 && link.conflictClientIds.length > 0;
   await rt.db
     .update(crmLinks)
-    .set({ optedOutAt: rt.now(), lastError: null })
+    .set(
+      byHand
+        ? { lastError: "This lead opted out. If one of these CRM clients is the same business, record it there." }
+        : { optedOutAt: rt.now(), lastError: null },
+    )
     .where(eq(crmLinks.externalRef, externalRef));
 }
 
@@ -434,6 +445,8 @@ export async function applyCrmEvent(rt: Pick<Runtime, "db" | "settings" | "now">
 
 const SYNC_ID = "crm";
 const MAX_PAGES = 20;
+/** Each lost deal costs one more call, and a page must fit in the CRM's 60 requests a minute. */
+const DEALS_PER_PAGE = 40;
 /** Read a little before the last row seen, for rows committed out of order. Repeats are no-ops. */
 const OVERLAP_MS = 5 * 60_000;
 
@@ -463,11 +476,11 @@ export async function pullCrm(rt: Runtime, opts: { now?: boolean } = {}): Promis
       const last = p.data.at(-1);
       if (last) await save({ suppressionsSince: last.created_at });
     });
-    await eachPage(rt, "/deals", "updated_since", 100, state.dealsSince, crmDealsPageSchema, async (p) => {
+    await eachPage(rt, "/deals", "updated_since", DEALS_PER_PAGE, state.dealsSince, crmDealsPageSchema, async (p) => {
       for (const d of p.data) {
         if (!d.external_ref) continue;
         const externalRef = d.external_ref;
-        const applied = await rt.db.transaction((tx) =>
+        await rt.db.transaction((tx) =>
           applyDeal(tx, {
             externalRef,
             dealId: d.deal_id,
@@ -478,8 +491,8 @@ export async function pullCrm(rt: Runtime, opts: { now?: boolean } = {}): Promis
             changedAt: d.stage_changed_at,
           }),
         );
-        // An opt-out closes the deal as lost, and may match none of our values. Ask.
-        if (applied && d.prospector_stage === "lost") await checkOptOut(rt, externalRef);
+        // An opt-out closes the deal as lost, and may match none of our values. Ask, even if the move was known.
+        if (d.prospector_stage === "lost") await checkOptOut(rt, externalRef);
       }
       const last = p.data.at(-1);
       if (last) await save({ dealsSince: last.updated_at });
@@ -517,6 +530,8 @@ async function eachPage<T extends { data: unknown[]; next_cursor: string | null 
 }
 
 async function checkOptOut(rt: Runtime, externalRef: string) {
+  const [link] = await rt.db.select().from(crmLinks).where(eq(crmLinks.externalRef, externalRef));
+  if (!link || link.optedOutAt) return;
   const answer = await call(rt, "GET", `/leads/${externalRef}`);
   if (answer.status !== 200 || !parse(crmLeadSchema, answer).opted_out) return;
   await rt.db.transaction(async (tx) => {

@@ -18,7 +18,9 @@ export function CrmPage(p: {
   const missing = [
     ...(p.enabled ? [] : ["CRM_BASE_URL and CRM_API_TOKEN are not set, so nothing is sent or read."]),
     ...(p.enabled && !p.webhook
-      ? [`CRM_WEBHOOK_SECRET is not set, so changes arrive only every ${p.config.pullMinutes} minutes.`]
+      ? [
+          `CRM_WEBHOOK_SECRET is not set, so deals and opt-outs arrive only every ${p.config.pullMinutes} minutes, and a client anonymized in the CRM is not erased here.`,
+        ]
       : []),
   ];
   return (

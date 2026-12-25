@@ -1,4 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
+import { hashSuppressionKey } from "@wbz/core";
 import {
   companies,
   contacts,
@@ -8,16 +9,19 @@ import {
   drafts,
   fieldSources,
   jobs,
+  messages,
   stageEvents,
   suppressions,
 } from "@wbz/db";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.tsx";
-import { crmTick, pullCrm, sendToCrm, sweepCrm } from "../src/services/crm.ts";
+import { crmTick, pullCrm, runCrmPush, sendToCrm, sweepCrm } from "../src/services/crm.ts";
+import { JOB_HANDLERS } from "../src/services/handlers.ts";
 import { runImport } from "../src/services/import.ts";
+import { runJob, sweepJobs } from "../src/services/jobs.ts";
 import { changeStage, deleteLead, mergeCandidate } from "../src/services/leads.ts";
-import { checkContactable } from "../src/services/suppression.ts";
+import { checkContactable, optOutByToken } from "../src/services/suppression.ts";
 import { type Call, drain, fakeHttp, json, makeRuntime, testIo } from "./fakes.ts";
 import { countRows, deps, SECRET, useTestDb } from "./helpers.ts";
 
@@ -246,8 +250,6 @@ describe("sending leads", () => {
     await changeStage(db, id, "qualified", null, SECRET);
     await sweepCrm(s.rt);
     const [sent] = s.queue.take();
-    const { runJob } = await import("../src/services/jobs.ts");
-    const { JOB_HANDLERS } = await import("../src/services/handlers.ts");
     expect(await runJob(s.rt, sent?.jobId as string, JOB_HANDLERS)).toBe("failed");
     s.crm.down = false;
     s.crm.put = () => json(lead());
@@ -305,10 +307,67 @@ describe("opt-outs to the CRM", () => {
     const id = await addLead();
     await s.sync();
     await deleteLead(db, id, { suppress: true, secret: SECRET });
-    const { sweepJobs } = await import("../src/services/jobs.ts");
     await sweepJobs(s.rt);
     await drain(s.rt, s.queue);
     expect(s.calls.at(-1)?.url).toBe(`${CRM}/api/v1/leads/${id}/opt-out`);
+  });
+
+  it("tells it when an old opt-out link is clicked after the lead was merged or deleted", async () => {
+    const s = setup();
+    const hash = (value: string) => hashSuppressionKey({ kind: "email", value }, SECRET);
+    const keep = await addLead({ company: "Zeta", website: "", email: "a@a.test", phone: "", name: "" }, "scored");
+    const drop = await addLead();
+    await s.sync();
+    const [draft] = await db
+      .insert(drafts)
+      .values({
+        companyId: drop,
+        generationId: crypto.randomUUID(),
+        channel: "email",
+        variant: "A",
+        body: "x",
+        refCode: "BBBB",
+      })
+      .returning();
+    await db.insert(messages).values({
+      companyId: drop,
+      draftId: draft?.id as string,
+      channel: "email",
+      recipient: "contato@sorriso.test",
+      body: "x",
+      status: "sent",
+    });
+    const [cand] = await db
+      .insert(dedupeCandidates)
+      .values({ companyA: keep, companyB: drop, rule: "fuzzy_name_city" })
+      .returning();
+    await mergeCandidate(db, cand?.id as string, SECRET);
+    const token = { companyId: drop, channel: "email" as const, emailHash: await hash("contato@sorriso.test") };
+    await optOutByToken(db, token, SECRET);
+    expect((await company(keep))?.stage).toBe("opted_out");
+    await sweepJobs(s.rt);
+    await s.sync();
+    expect(s.calls.at(-1)?.url).toContain(`${drop}/opt-out`);
+
+    const gone = await addLead({ company: "Outra", website: "", email: "o@outra.test", phone: "", name: "" });
+    await s.sync();
+    await deleteLead(db, gone, { suppress: false, secret: SECRET });
+    await optOutByToken(db, { ...token, companyId: gone, emailHash: await hash("o@outra.test") }, SECRET);
+    await sweepJobs(s.rt);
+    await drain(s.rt, s.queue);
+    expect(s.calls.at(-1)?.url).toContain(`${gone}/opt-out`);
+  });
+
+  it("asks for a manual opt-out when the CRM only has a possible duplicate", async () => {
+    const s = setup();
+    s.crm.put = () => json({ candidates: [{ client_id: 7 }] }, 409);
+    s.crm.optOut = () => json({ status: 404 }, 404);
+    const id = await addLead();
+    await s.sync();
+    await changeStage(db, id, "opted_out", null, SECRET);
+    await s.sync();
+    expect((await link(id))?.optedOutAt).toBeNull();
+    expect(await (await s.get("/crm")).text()).toContain("record it there");
   });
 
   it("repeats an opt-out that arrived while the lead was being sent", async () => {
@@ -321,6 +380,9 @@ describe("opt-outs to the CRM", () => {
     await s.sync();
     expect(s.calls.map((c) => c.method)).toEqual(["PUT", "POST"]);
     expect(refOf(s.calls[1] as Call)).toBe(id);
+    // A retried push finds the lead opted out, and says so again instead of finishing in silence.
+    await runCrmPush(s.rt, { externalRef: id });
+    expect(s.calls.at(-1)?.url).toContain("/opt-out");
   });
 });
 
@@ -470,6 +532,9 @@ describe("reading the CRM", () => {
     expect((await company(id))?.stage).toBe("won");
 
     s.crm.deals = [deal({ stage: "perdido", prospector_stage: "lost", stage_changed_at: "2026-12-05T13:00:00+00:00" })];
+    // The webhook moved the deal, but the opt-out's was lost.
+    await s.hook(moved(id, { stage_to: "perdido", prospector_stage: "lost", changed_at: "2026-12-05T13:00:00+00:00" }));
+    expect((await company(id))?.stage).toBe("lost");
     s.crm.get = () => json(lead({ stage: "perdido", prospector_stage: "lost", opted_out: true }));
     await pullCrm(s.rt, { now: true });
     expect((await company(id))?.stage).toBe("opted_out");

@@ -233,6 +233,8 @@ export async function deleteLead(
           })
           .onConflictDoNothing();
       }
+    }
+    if (opts.suppress || company.stage === "opted_out") {
       const links = await tx.select().from(crmLinks).where(eq(crmLinks.companyId, id));
       await queueCrmOptOuts(
         tx,

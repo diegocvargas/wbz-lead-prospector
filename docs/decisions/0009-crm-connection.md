@@ -27,6 +27,8 @@ Once a lead answers, the sale is worked in the CRM, a separate Laravel app with 
 **Merged duplicates** keep the CRM's reference (`crm_links.external_ref`), so a lead can have more than one.
 
 ## Consequences
+- **Erasure depends on the webhook.** The CRM's API does not say that a client was anonymized, so without `CRM_WEBHOOK_SECRET`, or after the CRM gives up (8 attempts, about 11 hours), the lead stays here as opted out. The CRM lists failed deliveries, with a retry button.
+- An opt-out whose webhook was lost is found through the hash list, or by asking about each deal reported as lost. It is missed only if the client shares no value with the lead and its deal was already closed.
 - A change takes up to a minute to reach the CRM.
 - **Known gap:** an opt-out here of a business the CRM has only as a client added by hand does not reach the CRM, because its API has no way to receive hashes. It would need a `POST /suppressions` there.
 - Deleting a lead here does not erase the CRM's copy. It has to be anonymized there; the delete form says so.
