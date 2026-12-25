@@ -89,6 +89,16 @@ export const appConfigSchema = z.object({
       linkedinMaxChars: z.number().int().positive().max(300).default(300),
       /** Recent reject reasons and regeneration notes shown to the model. */
       feedbackExamples: z.number().int().min(0).max(20).default(5),
+      followUps: z
+        .object({
+          /** Days after the first message. One entry per follow-up; an empty list turns them off. */
+          days: z.array(z.number().int().min(1).max(60)).max(2).default([4, 10]),
+          /** Never closer than this to the previous message, however late that one was approved. */
+          minGapDays: z.number().int().min(1).default(4),
+          emailMaxWords: z.number().int().positive().default(80),
+        })
+        .refine((f) => f.days.every((d, i) => i === 0 || d > (f.days[i - 1] ?? 0)), "days must go up")
+        .prefault({}),
     })
     .prefault({}),
   email: z
@@ -102,6 +112,43 @@ export const appConfigSchema = z.object({
       /** Minimum gap between two emails. */
       minGapMinutes: z.number().int().min(0).default(4),
       timeoutMs: z.number().int().positive().default(30_000),
+    })
+    .prefault({}),
+  /** Reading replies and bounces from the sending mailbox. Off until IMAP_URL is set. */
+  mailbox: z
+    .object({
+      folder: z.string().min(1).default("INBOX"),
+      pollMinutes: z.number().int().min(1).default(5),
+      /** On the very first read, how far back to look. */
+      firstReadDays: z.number().int().min(1).max(30).default(3),
+      maxMessagesPerRead: z.number().int().positive().max(500).default(100),
+      timeoutMs: z.number().int().positive().default(30_000),
+    })
+    .prefault({}),
+  /** Business Discovery. Off until INSTAGRAM_ACCESS_TOKEN and INSTAGRAM_USER_ID are set. */
+  instagram: z
+    .object({
+      graphVersion: z
+        .string()
+        .regex(/^v\d+\.\d+$/)
+        .default("v26.0"),
+      /** A profile is read again only after this. */
+      refreshDays: z.number().int().positive().default(30),
+      /** Profile data not read again for this long is deleted. */
+      retentionDays: z.number().int().positive().default(90),
+      /** Active = at least this many posts in the last 30 days. */
+      activePosts30d: z.number().int().positive().default(2),
+      /** Meta allows about 200 calls an hour for one user of the app. Stay under it. */
+      maxPerHour: z.number().int().positive().default(150),
+      timeoutMs: z.number().int().positive().default(15_000),
+    })
+    .prefault({}),
+  /** Import of the Receita Federal open data, run on a computer with `pnpm cnpj:import`. */
+  cnpj: z
+    .object({
+      batchSize: z.number().int().min(10).max(2000).default(200),
+      /** An email or phone used by more companies than this is the accountant's, not the company's. */
+      maxSharedContact: z.number().int().min(1).default(2),
     })
     .prefault({}),
   assistant: z
@@ -183,6 +230,8 @@ export const appConfigSchema = z.object({
       channel: z.enum(["telegram", "email", "none"]).default("none"),
       email: z.email().nullable().default(null),
       events: z.array(z.enum(NOTIFY_EVENTS)).default([...NOTIFY_EVENTS]),
+      /** São Paulo hour of the daily digest. */
+      digestHour: z.number().int().min(0).max(20).default(8),
       timeoutMs: z.number().int().positive().default(10_000),
     })
     .prefault({}),

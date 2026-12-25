@@ -14,6 +14,7 @@ import { logAction } from "./audit-log.ts";
 import { BudgetExhaustedError, placesTextSearch } from "./google.ts";
 import { runImport } from "./import.ts";
 import { dispatch, enqueue } from "./jobs.ts";
+import { queueNotice } from "./notify.ts";
 import type { Runtime } from "./runtime.ts";
 
 /** Places fields whose stored values expire under Google's terms (place_id, city, state and niche do not). */
@@ -84,6 +85,11 @@ export async function runDiscoveryQuery(rt: Runtime, payload: Record<string, unk
     if (err instanceof BudgetExhaustedError) {
       await rt.db.update(discoveryQueries).set({ status: "skipped_budget" }).where(eq(discoveryQueries.id, dq.id));
       await rt.db.update(campaigns).set({ status: "stopped_budget" }).where(eq(campaigns.id, campaign.id));
+      // Keyed by the cap: raising it and reaching it again is a new stop.
+      const notice = await queueNotice(rt.db, rt, "problem", `places-cap:${campaign.id}:${campaign.placesRequestCap}`, {
+        detail: `A campanha "${campaign.name}" parou: chegou ao limite de ${campaign.placesRequestCap} buscas no Google.`,
+      });
+      await dispatch(rt.queue, [notice], { urgent: true });
       return; // Not a failure: the cap did its job. The Campaigns screen shows it.
     }
     throw err;

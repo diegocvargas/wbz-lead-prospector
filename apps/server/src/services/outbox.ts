@@ -9,13 +9,13 @@ import {
   whatsappLink,
 } from "@wbz/core";
 import { companies, type Db, type DbOrTx, drafts, messages, stageEvents, type Tx } from "@wbz/db";
-import { and, desc, eq, gte, inArray, max, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, max, ne, sql } from "drizzle-orm";
 import { EmailError } from "../lib/email.ts";
 import { signOptOutToken } from "../lib/optout-token.ts";
 import { logAction } from "./audit-log.ts";
 import type { ActionResult } from "./drafts.ts";
 import { DeferJobError, enqueue } from "./jobs.ts";
-import type { Runtime } from "./runtime.ts";
+import { inDemo, type Runtime } from "./runtime.ts";
 import { checkContactable, optOutLead, stopOutreach } from "./suppression.ts";
 
 type Message = typeof messages.$inferSelect;
@@ -23,6 +23,7 @@ const SEND_LOCK = 7_302_026;
 
 /** Why no email can leave right now, in words for the dashboard. Empty = sending is on. */
 export function sendingBlockers(rt: Pick<Runtime, "settings" | "email">): string[] {
+  if (inDemo(rt)) return [];
   const { env, config } = rt.settings;
   const out: string[] = [];
   if (!env.OUTBOUND_ENABLED) out.push("OUTBOUND_ENABLED is off (kill switch)");
@@ -152,6 +153,21 @@ async function buildEmail(rt: Runtime, msg: Message, sender: string) {
   const { brand } = rt.settings.config;
   const url = await optOutUrl(rt, msg.companyId, msg.recipient);
   const replyTo = brand.replyTo ?? sender;
+  const idOf = (m: Message) => m.providerId ?? `<${m.id}@${sender.split("@")[1]}>`;
+  // A follow-up goes in the same thread as the emails before it.
+  const earlier = await rt.db
+    .select()
+    .from(messages)
+    .where(
+      and(
+        eq(messages.companyId, msg.companyId),
+        eq(messages.channel, "email"),
+        eq(messages.status, "sent"),
+        eq(messages.recipient, msg.recipient),
+        ne(messages.id, msg.id),
+      ),
+    )
+    .orderBy(asc(messages.sentAt));
   return {
     from: { name: `${brand.operatorName} | ${brand.name}`, address: sender },
     replyTo,
@@ -160,6 +176,7 @@ async function buildEmail(rt: Runtime, msg: Message, sender: string) {
     text: `${msg.body}\n\n${emailFooter(brand, url)}\n`,
     // Stable per message, so a mailbox can recognise a repeat.
     messageId: `<${msg.id}@${sender.split("@")[1]}>`,
+    references: earlier.map(idOf),
     headers: {
       "List-Unsubscribe": `<${url}>, <mailto:${replyTo}?subject=remover>`,
       "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
@@ -199,9 +216,30 @@ async function markSent(db: Db, msg: Message, providerId: string | null, now: Da
   });
 }
 
-async function markBounced(tx: Tx, msg: Message, reason: string) {
+export async function markBounced(tx: Tx, msg: Message, reason: string) {
   await tx.update(messages).set({ status: "bounced", statusReason: reason }).where(eq(messages.id, msg.id));
   await logAction(tx, "message.bounced", { type: "message", id: msg.id }, {}, "system");
+}
+
+/** The lead answered an email or DM: nothing more is sent, and it moves on from `contacted`. */
+export async function markReplied(
+  tx: Tx,
+  company: Pick<typeof companies.$inferSelect, "id" | "stage">,
+  msg: Pick<Message, "id" | "channel">,
+  actor: "user" | "system",
+) {
+  await stopOutreach(tx, [company.id], "the lead replied");
+  if (company.stage === "contacted") {
+    await tx.update(companies).set({ stage: "replied" }).where(eq(companies.id, company.id));
+    await tx.insert(stageEvents).values({
+      companyId: company.id,
+      fromStage: company.stage,
+      toStage: "replied",
+      actor,
+      note: `replied on ${msg.channel}`,
+    });
+  }
+  await logAction(tx, "message.replied", { type: "message", id: msg.id }, { channel: msg.channel }, actor);
 }
 
 // ---- Outbox screen ---------------------------------------------------------
@@ -219,7 +257,7 @@ export async function listMessages(
   const ms = sql`date_trunc('milliseconds', ${messages.createdAt})`;
   const t = f.cursor?.t.toISOString();
   const rows = await db
-    .select({ message: messages, companyName: companies.name, variant: drafts.variant })
+    .select({ message: messages, companyName: companies.name, variant: drafts.variant, step: drafts.step })
     .from(messages)
     .innerJoin(companies, eq(companies.id, messages.companyId))
     .innerJoin(drafts, eq(drafts.id, messages.draftId))
@@ -302,18 +340,7 @@ export async function actOnMessage(rt: Runtime, id: string, action: MessageActio
         return { ok: true };
       case "replied":
         if (msg.status !== "sent") return conflict("Only a sent message can get a reply.");
-        await stopOutreach(tx, [company.id], "the lead replied");
-        if (company.stage === "contacted") {
-          await tx.update(companies).set({ stage: "replied" }).where(eq(companies.id, company.id));
-          await tx.insert(stageEvents).values({
-            companyId: company.id,
-            fromStage: company.stage,
-            toStage: "replied",
-            actor: "user",
-            note: `replied on ${msg.channel}`,
-          });
-        }
-        await logAction(tx, "message.replied", { type: "message", id }, { channel: msg.channel });
+        await markReplied(tx, company, msg, "user");
         return { ok: true };
       case "opt_out":
         await optOutLead(tx, company.id, { secret, reason: `asked to stop (${msg.channel})`, actor: "user" });

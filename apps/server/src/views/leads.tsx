@@ -1,4 +1,4 @@
-import { PLATFORMS, STAGES, TIERS } from "@wbz/core";
+import { CONTACTABLE_STAGES, type FollowUpState, PLATFORMS, STAGES, TIERS } from "@wbz/core";
 import type {
   audits,
   calls,
@@ -15,9 +15,11 @@ import type {
 } from "@wbz/db";
 import type { CrmLink } from "../services/crm-links.ts";
 import type { Draft } from "../services/drafts.ts";
+import type { ProfileRow } from "../services/instagram.ts";
 import { AskForm } from "./assistant.tsx";
 import { CrmCard } from "./crm.tsx";
 import { QualificationTab } from "./inbound.tsx";
+import { InstagramCard } from "./instagram.tsx";
 import { Flash, fmtDate, fmtNumber, Layout } from "./layout.tsx";
 import { DraftsTab, ScoresTab } from "./lead-outreach.tsx";
 import { Badge, EmptyState, FilterBar, KeysetPager, PageHeader, TierBadge } from "./ui.tsx";
@@ -173,9 +175,11 @@ export interface LeadPageProps {
   qualification: typeof qualifications.$inferSelect | null;
   calls: (typeof calls.$inferSelect)[];
   draftingBlockers: string[];
+  followUp: FollowUpState;
   assistantEnabled: boolean;
   crm: { links: CrmLink[]; enabled: boolean; baseUrl: string | null };
   group: { id: string; name: string; city: string | null; groupId: string | null; stage: string }[];
+  instagram: { profile: ProfileRow | null; enabled: boolean };
   audit: { audit: typeof audits.$inferSelect; findings: (typeof findings.$inferSelect)[] } | null;
   auditPending: boolean;
 }
@@ -190,6 +194,10 @@ const FIELD_LABELS: [keyof Company, string][] = [
   ["email", "Email"],
   ["instagramHandle", "Instagram"],
   ["cnpj", "CNPJ"],
+  ["legalName", "Legal name"],
+  ["cnae", "Main activity (CNAE)"],
+  ["companySize", "Size"],
+  ["openedOn", "Opened on"],
   ["address", "Address"],
   ["googleRating", "Google rating"],
   ["googleReviewCount", "Google reviews"],
@@ -230,6 +238,7 @@ export function LeadPage(p: LeadPageProps) {
               drafts={p.drafts}
               messages={p.messages}
               blockers={p.draftingBlockers}
+              followUp={CONTACTABLE_STAGES.includes(c.stage) ? p.followUp : STOPPED}
             />
           ) : (
             <Overview {...p} />
@@ -244,6 +253,8 @@ export function LeadPage(p: LeadPageProps) {
     </Layout>
   );
 }
+
+const STOPPED: FollowUpState = { kind: "none" };
 
 const TAB_LABEL = {
   overview: "Overview",
@@ -456,12 +467,18 @@ function AuditTab(p: LeadPageProps) {
       </button>
     </form>
   );
+  const instagram = (
+    <InstagramCard {...p.instagram} leadId={c.id} handle={c.instagramHandle} optedOut={c.stage === "opted_out"} />
+  );
   if (!p.audit) {
     return (
-      <EmptyState>
-        <p>Not audited yet.{p.auditPending ? " An audit is queued; refresh in a minute." : ""}</p>
-        {rerun}
-      </EmptyState>
+      <>
+        <EmptyState>
+          <p>Not audited yet.{p.auditPending ? " An audit is queued; refresh in a minute." : ""}</p>
+          {rerun}
+        </EmptyState>
+        <div class="grid">{instagram}</div>
+      </>
     );
   }
   const a = p.audit.audit;
@@ -567,6 +584,7 @@ function AuditTab(p: LeadPageProps) {
           {reviews?.summary && <p>{reviews.summary}</p>}
           <p class="small muted">Review text and names are not stored. A summary is deleted after 30 days.</p>
         </section>
+        {instagram}
       </div>
       <details class="raw">
         <summary>Raw audit data</summary>

@@ -50,6 +50,13 @@
       "when": 1798187362009,
       "tag": "0006_m4_whatsapp_booking",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798189046569,
+      "tag": "0007_white_mentor",
+      "breakpoints": true
     }
   ]
 }

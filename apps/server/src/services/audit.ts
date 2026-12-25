@@ -4,17 +4,20 @@ import {
   buildFindings,
   extractHtmlChecks,
   type HtmlChecks,
+  isFreeMail,
   normalizeText,
   type PageSpeedResult,
   pageEmails,
   pageText,
   pickBusinessEmail,
+  soleCnpjIn,
 } from "@wbz/core";
 import { audits, campaignCompanies, companies, fieldSources, findings, stageEvents } from "@wbz/db";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { logError } from "../lib/log.ts";
 import { SafeFetchError, safeFetch } from "../lib/safe-fetch.ts";
 import { BudgetExhaustedError, pagespeed, placeReviewSignals } from "./google.ts";
+import { factsOf, freshProfile, instagramEnabled, queueLookup } from "./instagram.ts";
 import type { Runtime } from "./runtime.ts";
 import { queueScore } from "./scoring.ts";
 
@@ -26,7 +29,7 @@ const HTML_EXCERPT_BYTES = 100_000;
  */
 export async function runAudit(rt: Runtime, payload: Record<string, unknown>) {
   const companyId = String(payload.companyId);
-  const [company] = await rt.db.select().from(companies).where(eq(companies.id, companyId));
+  let [company] = await rt.db.select().from(companies).where(eq(companies.id, companyId));
   if (!company || company.stage === "opted_out") return;
   const cfg = rt.settings.config;
   const startedAt = rt.now();
@@ -70,15 +73,16 @@ export async function runAudit(rt: Runtime, payload: Record<string, unknown>) {
   let confirmPhone = false;
   let siteEmail: string | null = null;
 
+  const fetchOpts = {
+    resolve: rt.resolve,
+    fetch: rt.http,
+    timeoutMs: cfg.audit.timeoutMs,
+    maxBytes: cfg.audit.maxBytes,
+    maxRedirects: cfg.audit.maxRedirects,
+    userAgent: cfg.audit.userAgent,
+  };
+  if (!company.websiteUrl && company.source === "cnpj") company = await siteFromEmail(rt.db, company, fetchOpts);
   if (company.websiteUrl) {
-    const fetchOpts = {
-      resolve: rt.resolve,
-      fetch: rt.http,
-      timeoutMs: cfg.audit.timeoutMs,
-      maxBytes: cfg.audit.maxBytes,
-      maxRedirects: cfg.audit.maxRedirects,
-      userAgent: cfg.audit.userAgent,
-    };
     try {
       const res = await safeFetch(company.websiteUrl, fetchOpts);
       httpStatus = res.status;
@@ -124,6 +128,7 @@ export async function runAudit(rt: Runtime, payload: Record<string, unknown>) {
     }
   }
 
+  const profile = company.instagramHandle ? await freshProfile(rt, company) : null;
   const facts: AuditFacts = {
     status,
     url: company.websiteUrl,
@@ -134,9 +139,13 @@ export async function runAudit(rt: Runtime, payload: Record<string, unknown>) {
     brokenLinks,
     reviews,
     place: company.placeId ? { rating: company.googleRating, reviewCount: company.googleReviewCount } : null,
+    instagram: factsOf(profile),
+    // Receita Federal lists no website, so a company known only from there may well have one.
+    siteUnknown: company.source === "cnpj" && !company.placeId && !profile,
   };
   const found = buildFindings(facts, cfg, rt.now());
   const now = rt.now();
+  const handle = html?.instagramHandles.length === 1 ? html.instagramHandles[0] : undefined;
 
   await rt.db.transaction(async (tx) => {
     const [audit] = await tx
@@ -168,7 +177,6 @@ export async function runAudit(rt: Runtime, payload: Record<string, unknown>) {
     if (status === "ok" && company.websiteUrl) confirmed.push({ field: "websiteUrl", value: company.websiteUrl });
     if (confirmName) confirmed.push({ field: "name", value: company.name });
     if (confirmPhone && company.phoneE164) confirmed.push({ field: "phoneE164", value: company.phoneE164 });
-    const handle = html?.instagramHandles.length === 1 ? html.instagramHandles[0] : undefined;
     if (handle && !company.instagramHandle) {
       await tx
         .update(companies)
@@ -182,6 +190,13 @@ export async function runAudit(rt: Runtime, payload: Record<string, unknown>) {
         .set({ email: siteEmail })
         .where(and(eq(companies.id, companyId), isNull(companies.email)));
       confirmed.push({ field: "email", value: siteEmail });
+    }
+    if (html?.cnpj && !company.cnpj) {
+      const [holder] = await tx.select({ id: companies.id }).from(companies).where(eq(companies.cnpj, html.cnpj));
+      if (!holder) {
+        await tx.update(companies).set({ cnpj: html.cnpj }).where(eq(companies.id, companyId));
+        confirmed.push({ field: "cnpj", value: html.cnpj });
+      }
     }
     if (confirmed.length) {
       await tx.insert(fieldSources).values(
@@ -221,8 +236,52 @@ export async function runAudit(rt: Runtime, payload: Record<string, unknown>) {
       });
     }
   });
+  // A known profile that was not read yet: the lookup adds its findings and then scores.
+  const known = company.instagramHandle ?? handle;
+  if (known && !profile && instagramEnabled(rt)) {
+    await queueLookup(rt, companyId, `instagram:${companyId}:${now.getTime()}`);
+    return;
+  }
   // Keyed by time: a re-run of the audit scores again.
   await queueScore(rt, companyId, `score:${companyId}:${now.getTime()}`);
+}
+
+/**
+ * Receita Federal gives an email but no website. An address on the company's
+ * own domain hints at one; it counts only if the page there shows the
+ * company's name, phone or CNPJ (the domain may be its accountant's).
+ */
+async function siteFromEmail<T extends typeof companies.$inferSelect>(
+  db: Runtime["db"],
+  company: T,
+  opts: Parameters<typeof safeFetch>[1],
+): Promise<T> {
+  const domain = company.email?.split("@")[1];
+  if (!domain || isFreeMail(company.email ?? "")) return company;
+  const websiteUrl = `https://${domain}`;
+  const page = await safeFetch(websiteUrl, opts).catch(() => null);
+  if (!page || page.status >= 400) return company;
+  const text = normalizeText(pageText(page.body));
+  const digits = page.body.replace(/\D/g, "");
+  const phone = company.phoneE164?.slice(-8);
+  const isTheirs =
+    (company.matchName.length >= 4 && text.includes(company.matchName)) ||
+    (phone && digits.includes(phone)) ||
+    (company.cnpj && soleCnpjIn(pageText(page.body)) === company.cnpj);
+  if (!isTheirs) return company;
+  await db.transaction(async (tx) => {
+    await tx.update(companies).set({ websiteUrl, domain }).where(eq(companies.id, company.id));
+    await tx.insert(fieldSources).values({
+      companyId: company.id,
+      entityType: "company",
+      entityId: company.id,
+      field: "websiteUrl",
+      value: websiteUrl,
+      source: "website_audit",
+      sourceRef: "email domain",
+    });
+  });
+  return { ...company, websiteUrl, domain };
 }
 
 /** HEAD each link (GET if HEAD is refused); 404/410 and 5xx count as broken. Four at a time. */

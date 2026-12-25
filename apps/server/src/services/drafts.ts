@@ -11,12 +11,12 @@ import {
   whatsappLink,
 } from "@wbz/core";
 import { companies, contacts, type Db, type DbOrTx, drafts, jobs, messages, stageEvents } from "@wbz/db";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { latestAudit } from "./audit.ts";
 import { logAction } from "./audit-log.ts";
 import { DeferJobError, dispatch, enqueue } from "./jobs.ts";
 import { asData, askStructured, campaignOf, LlmBudgetError, LlmOutputError, sellerBlock } from "./llm.ts";
-import type { Runtime } from "./runtime.ts";
+import { inDemo, type Runtime } from "./runtime.ts";
 import { checkContactable, groupMembers } from "./suppression.ts";
 
 type Company = typeof companies.$inferSelect;
@@ -24,6 +24,7 @@ export type Draft = typeof drafts.$inferSelect;
 
 /** What is missing before anything can be drafted, for the UI and the jobs. */
 export function draftingBlockers(rt: Pick<Runtime, "settings">): string[] {
+  if (inDemo(rt)) return [];
   const out: string[] = [];
   if (!rt.settings.env.ANTHROPIC_API_KEY) out.push("ANTHROPIC_API_KEY is not set");
   if (!rt.settings.config.brand.whatsappNumber) out.push("brand.whatsappNumber is not set in APP_CONFIG");
@@ -105,13 +106,14 @@ export async function queueDrafts(
   return { ok: true, queued: todo };
 }
 
-/** Job: write versions A and B of the first message for one channel. */
+/** Job: write versions A and B of the first message for one channel, or of a follow-up (`step` 1 or 2). */
 export async function runDraft(rt: Runtime, payload: Record<string, unknown>, job: { id: string }) {
   const { config, env } = rt.settings;
   const companyId = String(payload.companyId);
   const channel = payload.channel as Channel;
   const note = typeof payload.note === "string" ? payload.note : null;
   const previous = typeof payload.previousDraftId === "string" ? payload.previousDraftId : null;
+  const step = typeof payload.step === "number" ? payload.step : 0;
   if (draftingBlockers(rt).length) return;
 
   // The job id is the generation id, so a repeated job cannot write a second pair.
@@ -122,6 +124,13 @@ export async function runDraft(rt: Runtime, payload: Record<string, unknown>, jo
   if (!company || company.groupId) return;
   if (!(await checkContactable(rt.db, company, env.SUPPRESSION_SECRET)).ok) return;
   if (!(await recipients(rt.db, company))[channel]) return;
+  // A follow-up only makes sense after the message before it, while nobody answered.
+  const thread = step ? await sentBefore(rt.db, companyId, channel, step) : [];
+  if (step && (company.stage !== "contacted" || thread.length !== step)) return;
+  const threadSubject = thread[0]?.subject ? `Re: ${thread[0].subject.replace(/^re:\s*/i, "")}` : null;
+  const limits = step
+    ? { ...config.outreach, emailMaxWords: config.outreach.followUps.emailMaxWords }
+    : config.outreach;
 
   const audit = await latestAudit(rt.db, companyId);
   const found = audit?.findings ?? [];
@@ -149,6 +158,15 @@ export async function runDraft(rt: Runtime, payload: Record<string, unknown>, jo
   const ids = new Set(found.map((f) => f.code));
   const user = [
     `Channel: ${channel}`,
+    step
+      ? [
+          `This is follow-up ${step} of ${config.outreach.followUps.days.length}. Follow the FOLLOW-UPS rules. Email limit: ${limits.emailMaxWords} words.`,
+          asData(
+            "messages_already_sent",
+            thread.map((m) => ({ sent_on: m.sentAt?.toISOString().slice(0, 10), text: m.body.replace(WA_LINK, "") })),
+          ),
+        ].join("\n")
+      : null,
     channel === "linkedin_note"
       ? `Hard limit: ${config.outreach.linkedinMaxChars - links.A.length} characters, not counting ${LINK_PLACEHOLDER}.`
       : null,
@@ -164,18 +182,21 @@ export async function runDraft(rt: Runtime, payload: Record<string, unknown>, jo
     .join("\n\n");
 
   const fill = (text: string, link: string) => text.replaceAll(LINK_PLACEHOLDER, link).trim();
+  /** A follow-up answers in the same thread, so its subject is not the model's to choose. */
+  const subjectOf = (v: DraftVariant | null) =>
+    channel === "email" ? (step ? threadSubject : (v?.subject?.trim() ?? "")) : null;
   const issuesOf = (v: DraftVariant, link: string): DraftIssue[] => {
     const issues = checkDraft({
       channel,
-      subject: channel === "email" ? v.subject : null,
+      subject: subjectOf(v),
       body: fill(v.body, link),
       link,
       brand: config.brand,
-      limits: config.outreach,
+      limits,
       knownText: user,
     });
     const used = v.findings_used.filter((id) => ids.has(id));
-    if (ids.size && (used.length === 0 || used.length > 2 || used.length !== v.findings_used.length)) {
+    if (!step && ids.size && (used.length === 0 || used.length > 2 || used.length !== v.findings_used.length)) {
       issues.push({ level: "warning", message: "It should cite 1 or 2 findings from the audit." });
     }
     return issues;
@@ -211,13 +232,14 @@ export async function runDraft(rt: Runtime, payload: Record<string, unknown>, jo
 
   const row = (variant: "A" | "B", v: DraftVariant | null) => {
     const link = links[variant];
-    const subject = channel === "email" ? (v?.subject?.trim() ?? "") : null;
+    const subject = subjectOf(v);
     const body = v ? fill(v.body, link) : link;
     return {
       companyId,
       generationId: job.id,
       channel,
       variant,
+      step,
       subject,
       body,
       originalSubject: v ? subject : null,
@@ -243,6 +265,7 @@ export async function runDraft(rt: Runtime, payload: Record<string, unknown>, jo
     const [current] = await tx.select().from(companies).where(eq(companies.id, companyId)).for("update");
     // The lead may have opted out while the model was writing.
     if (!current || !(await checkContactable(tx, current, env.SUPPRESSION_SECRET)).ok) return;
+    if (step && current.stage !== "contacted") return;
     await tx
       .insert(drafts)
       .values(output ? [row("A", output.version_a), row("B", output.version_b)] : [row("A", null)]);
@@ -281,8 +304,26 @@ async function feedbackBlock(rt: Runtime, channel: Channel): Promise<string | nu
 async function previousBlock(db: DbOrTx, draftId: string): Promise<string | null> {
   const [d] = await db.select().from(drafts).where(eq(drafts.id, draftId));
   if (!d) return null;
-  const link = /https:\/\/wa\.me\/\S+/g;
-  return asData("previous_draft", `${d.subject ?? ""}\n${d.body.replace(link, LINK_PLACEHOLDER)}`);
+  return asData("previous_draft", `${d.subject ?? ""}\n${d.body.replace(WA_LINK, LINK_PLACEHOLDER)}`);
+}
+
+const WA_LINK = /https:\/\/wa\.me\/\S+/g;
+
+/** What this lead already received on a channel before a step, oldest first. */
+export async function sentBefore(db: DbOrTx, companyId: string, channel: Channel, step: number) {
+  return db
+    .select({ id: messages.id, subject: messages.subject, body: messages.body, sentAt: messages.sentAt })
+    .from(messages)
+    .innerJoin(drafts, eq(drafts.id, messages.draftId))
+    .where(
+      and(
+        eq(messages.companyId, companyId),
+        eq(messages.channel, channel),
+        eq(messages.status, "sent"),
+        lt(drafts.step, step),
+      ),
+    )
+    .orderBy(asc(drafts.step));
 }
 
 // ---- Approval queue --------------------------------------------------------
@@ -293,6 +334,7 @@ export interface QueueItem {
   companyName: string;
   channel: Channel;
   variant: "A" | "B";
+  step: number;
   tier: Company["tier"];
   priority: number | null;
 }
@@ -306,6 +348,7 @@ export async function approvalQueue(db: DbOrTx, limit = 200): Promise<QueueItem[
       companyName: companies.name,
       channel: drafts.channel,
       variant: drafts.variant,
+      step: drafts.step,
       tier: companies.tier,
       priority: companies.priority,
     })
@@ -315,6 +358,7 @@ export async function approvalQueue(db: DbOrTx, limit = 200): Promise<QueueItem[
     .orderBy(
       sql`${companies.priority} desc nulls last`,
       companies.id,
+      drafts.step,
       drafts.channel,
       drafts.generationId,
       drafts.variant,
@@ -338,7 +382,8 @@ export type ActionResult = { ok: true; messageId?: string } | { ok: false; statu
 const gone: ActionResult = { ok: false, status: 409, error: "This draft was already decided." };
 
 const issuesFor = (rt: Pick<Runtime, "settings">, d: Draft, subject: string | null, body: string) => {
-  const { brand, outreach } = rt.settings.config;
+  const { brand, outreach: base } = rt.settings.config;
+  const outreach = d.step ? { ...base, emailMaxWords: base.followUps.emailMaxWords } : base;
   return checkDraft({
     channel: d.channel,
     subject,
@@ -406,15 +451,23 @@ export async function approveDraft(
     const [other] = await tx
       .select({ id: messages.id })
       .from(messages)
+      .innerJoin(drafts, eq(drafts.id, messages.draftId))
       .where(
         and(
           eq(messages.companyId, company.id),
           eq(messages.channel, d.channel),
+          gte(drafts.step, d.step),
           inArray(messages.status, ["queued", "sending", "sent"]),
         ),
       )
       .limit(1);
     if (other) return { ok: false, status: 409, error: "This lead already has a message on this channel." };
+    if (
+      d.step &&
+      (company.stage !== "contacted" || (await sentBefore(tx, company.id, d.channel, d.step)).length !== d.step)
+    ) {
+      return { ok: false, status: 409, error: "Not approved: the message this follows is no longer in place." };
+    }
 
     const subject = d.channel === "email" ? (text ? (text.subject ?? "").trim() : d.subject) : null;
     const body = text ? normalizeBody(text.body) : d.body;
@@ -503,6 +556,7 @@ export async function regenerateDraft(rt: Runtime, id: string, note: string): Pr
       payload: {
         companyId: d.companyId,
         channel: d.channel,
+        step: d.step,
         note,
         previousDraftId: id,
         campaignId: await campaignOf(tx, d.companyId),

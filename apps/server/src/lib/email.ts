@@ -7,6 +7,8 @@ export interface OutgoingEmail {
   subject: string;
   text: string;
   messageId: string;
+  /** Message-IDs of the emails this one follows, oldest first. */
+  references?: string[];
   headers: Record<string, string>;
 }
 
@@ -60,6 +62,7 @@ export function smtpSender(url: string, timeoutMs: number): EmailSender {
           subject: mail.subject,
           text: mail.text,
           messageId: mail.messageId,
+          ...(mail.references?.length ? { inReplyTo: mail.references.at(-1), references: mail.references } : {}),
           headers: mail.headers,
         });
         return { providerId: info.messageId ?? null };

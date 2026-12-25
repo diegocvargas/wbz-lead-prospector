@@ -81,6 +81,9 @@ ul.issues { list-style:none; padding:8px 12px; margin:0 0 12px; border-radius:6p
 .chat { list-style:none; padding:0; margin:0 0 16px; } .chat li { padding:12px 16px; border-radius:8px; margin-bottom:8px; }
 .chat .text { white-space:pre-wrap; overflow-wrap:anywhere; } .chat li.user { background:#eef2f7; margin-left:15%; } .chat li.assistant { background:#fff; border:1px solid var(--line); }
 .ask button { margin-top:8px; }
+.note-box { margin:0 0 16px; padding:8px 12px; border:1px solid var(--line); border-left:4px solid var(--accent); border-radius:6px; background:#fff; font-size:14px; }
+.grid.wide { grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr)); align-items:start; } .grid.wide .meter { white-space:nowrap; }
+.meter progress { width:90px; height:8px; vertical-align:middle; accent-color:var(--accent); }
 .chart { margin:0; background:#fff; border:1px solid var(--line); border-radius:8px; padding:12px 16px; } .chart svg { display:block; width:100%; height:auto; }
 .chart .bar path { fill:var(--accent); } .chart .hit { fill:transparent; } .chart .bar:hover .hit { fill:#eef2f7; }
 .chart .grid-line { stroke:var(--line); stroke-width:1; } .chart text { font-size:11px; fill:var(--muted); } .chart text.value { fill:var(--fg); font-weight:600; }

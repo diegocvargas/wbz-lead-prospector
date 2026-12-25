@@ -11,7 +11,7 @@ import { countUnscored } from "./scoring.ts";
 const DAY = 86_400_000;
 const WEEK = 7 * DAY;
 
-/** Everything on the Today page. The 8:00 digest (M5) will send the same data. */
+/** Everything on the Today page. The daily digest is made of the same data. */
 export async function todayData(rt: Runtime) {
   const db: Db = rt.db;
   const now = rt.now();

@@ -1,5 +1,5 @@
 import { DomUtils, parseDocument } from "htmlparser2";
-import { normalizeEmail } from "./normalize.ts";
+import { normalizeEmail, soleCnpjIn } from "./normalize.ts";
 import type { Platform } from "./stages.ts";
 
 /** What a homepage tells us, extracted from its HTML. Pure: the fetch happens elsewhere. */
@@ -24,6 +24,8 @@ export interface HtmlChecks {
   instagramHandles: string[];
   /** Addresses the business publishes on the page (mailto: links and visible text). */
   emails: string[];
+  /** The company number in the footer, when the page shows exactly one. Absent in audits from before M5. */
+  cnpj?: string | null;
 }
 
 const PLATFORM_SIGNS: [Platform, RegExp][] = [
@@ -194,6 +196,7 @@ export function extractHtmlChecks(
       ),
     ],
     emails: publishedEmails(links, text),
+    cnpj: soleCnpjIn(text),
   };
 }
 

@@ -1,9 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import { llmCostUsd, nextDaySP, startOfDaySP } from "@wbz/core";
+import { dayKeySP, llmCostUsd, nextDaySP, startOfDaySP } from "@wbz/core";
 import { campaignCompanies, campaigns, type DbOrTx, llmCalls } from "@wbz/db";
 import { and, desc, eq, gte, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
+import { dispatch } from "./jobs.ts";
+import { queueNotice } from "./notify.ts";
 import type { Runtime } from "./runtime.ts";
 
 export type LlmPurpose = (typeof llmCalls.purpose.enumValues)[number];
@@ -92,6 +94,19 @@ async function assertBudget(rt: Runtime, ctx: LlmContext) {
   }
 }
 
+/** Once per cap and day. The assistant's own cap is left out: the operator is looking at that answer. */
+async function tellBudget(rt: Runtime, ctx: LlmContext, err: LlmBudgetError) {
+  if (err.scope === "assistant") return;
+  const what = {
+    daily: "O limite diário de gasto com o Claude foi atingido. Rascunhos e ajustes de nota continuam amanhã.",
+    agent: "O limite diário do atendente de WhatsApp foi atingido. As conversas de hoje ficam com você.",
+    campaign: "Uma campanha usou todo o orçamento do Claude. Os rascunhos dela esperam até você aumentar o limite.",
+  }[err.scope];
+  const scope = err.scope === "campaign" ? `campaign:${ctx.campaignId}` : err.scope;
+  const id = await queueNotice(rt.db, rt, "problem", `llm-budget:${scope}:${dayKeySP(rt.now())}`, { detail: what });
+  await dispatch(rt.queue, [id], { urgent: true });
+}
+
 function client(rt: Runtime): Anthropic {
   const apiKey = rt.settings.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new LlmOffError();
@@ -122,7 +137,12 @@ export async function callClaude(
   if (llmCostUsd(ctx.model, zero, rt.settings.config) == null) {
     throw new Error(`No price for model "${ctx.model}" in config llm.prices`);
   }
-  await assertBudget(rt, ctx);
+  try {
+    await assertBudget(rt, ctx);
+  } catch (err) {
+    if (err instanceof LlmBudgetError) await tellBudget(rt, ctx, err);
+    throw err;
+  }
   const started = Date.now();
   const body = { ...params, model: ctx.model };
   const msg = onText

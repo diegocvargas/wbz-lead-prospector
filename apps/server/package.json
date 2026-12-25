@@ -9,6 +9,7 @@
     "deploy": "wrangler deploy",
     "seed": "tsx src/seed.ts",
     "eval:assistant": "tsx evals/run-assistant.ts",
+    "cnpj:import": "tsx src/cnpj-import.ts",
     "calendar:auth": "tsx src/calendar-auth.ts"
   },
   "dependencies": {
@@ -19,6 +20,7 @@
     "csv-parse": "^7.0.3",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.28",
+    "imapflow": "^2.15.2",
     "nodemailer": "^11.1.0",
     "zod": "^4.6.7"
   },

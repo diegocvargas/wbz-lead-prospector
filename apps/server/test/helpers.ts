@@ -20,7 +20,8 @@ export function useTestDb(): Db {
                dedupe_candidates, suppressions, stage_events, campaigns, discovery_queries,
                campaign_companies, jobs, api_cache, audits, findings,
                scores, drafts, messages, crm_links, crm_sync, llm_calls, audit_log, assistant_chats, assistant_messages,
-               conversations, wa_messages, qualifications, calls restart identity cascade`);
+               conversations, wa_messages, qualifications, calls,
+               instagram_profiles, cnpj_runs, places_spend, app_state restart identity cascade`);
   });
   afterAll(close);
   return db;

@@ -8,13 +8,13 @@ import { createApp } from "./app.tsx";
 import { smtpSender } from "./lib/email.ts";
 import { loadSettings, type Settings } from "./lib/env.ts";
 import { logError } from "./lib/log.ts";
+import { imapReader } from "./lib/mailbox.ts";
 import type { Prompts } from "./lib/prompts.ts";
 import { dohResolver } from "./lib/safe-fetch.ts";
-import { callsTick } from "./services/calls.ts";
-import { crmTick } from "./services/crm.ts";
 import { JOB_HANDLERS } from "./services/handlers.ts";
-import { enqueue, runJob, sweepJobs } from "./services/jobs.ts";
-import { type JobQueue, placesLimiter, type Runtime } from "./services/runtime.ts";
+import { enqueue, runJob } from "./services/jobs.ts";
+import { inDemo, type JobQueue, placesLimiter, type Runtime } from "./services/runtime.ts";
+import { minuteTick } from "./services/tick.ts";
 
 type Bindings = Record<string, unknown> & { JOBS?: Queue<{ jobId: string }>; JOBS_LIVE?: Queue<{ jobId: string }> };
 
@@ -47,6 +47,7 @@ const io = (s: Settings) => ({
   resolve: dohResolver(),
   prompts,
   email: s.env.SMTP_URL ? smtpSender(s.env.SMTP_URL, s.config.email.timeoutMs) : null,
+  mailbox: s.env.IMAP_URL ? imapReader(s.env.IMAP_URL, s.config.mailbox.folder, s.config.mailbox.timeoutMs) : null,
 });
 
 let settings: Settings | null = null;
@@ -110,10 +111,8 @@ export default {
     const { rt, close } = runtime(env);
     const work = (async () => {
       try {
-        await sweepJobs(rt);
-        await crmTick(rt);
-        await callsTick(rt);
-        if (controller.cron === "0 6 * * *") {
+        await minuteTick(rt);
+        if (controller.cron === "0 6 * * *" && !inDemo(rt)) {
           const day = new Date(controller.scheduledTime).toISOString().slice(0, 10);
           await enqueue(rt.db, rt.queue, {
             kind: "prune_expired",

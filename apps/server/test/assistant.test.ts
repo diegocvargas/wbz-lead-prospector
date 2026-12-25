@@ -13,12 +13,13 @@ const setup = (answer: Parameters<typeof fakeClaude>[0]) => {
   const claude = fakeClaude(answer);
   return { claude, rt: makeRuntime(db, claude.http, OUTREACH_ENV).rt };
 };
+const toolRt = () => makeRuntime(db, fakeClaude(() => claudeText("")).http, OUTREACH_ENV).rt;
 const toolUse = (name: string, input: unknown, id = "toolu_1") => ({ type: "tool_use", id, name, input });
 const resultsOf = (content: unknown) =>
   (content as { type: string; content: string; is_error?: boolean }[]).filter((b) => b.type === "tool_result");
 
 describe("assistant eval set (mocked model)", () => {
-  it("has 15 questions", () => expect(CASES).toHaveLength(15));
+  it("has 19 questions", () => expect(CASES).toHaveLength(19));
 
   it.each(CASES.map((c) => [c.question, c] as const))("%s", async (_q, c) => {
     const ids = await seedEvalData(db);
@@ -47,8 +48,11 @@ describe("assistant eval set (mocked model)", () => {
 describe("assistant tools", () => {
   it("only read or propose, and nothing sends, approves or changes", () => {
     expect(Object.keys(ASSISTANT_TOOLS).sort()).toEqual([
+      "get_costs",
       "get_lead",
+      "get_metrics",
       "get_pipeline_counts",
+      "get_today",
       "list_drafts",
       "propose_note",
       "propose_regenerate_draft",
@@ -61,10 +65,13 @@ describe("assistant tools", () => {
   it("never return emails or phones", async () => {
     const ids = await seedEvalData(db);
     const out = await Promise.all([
-      runTool(db, "search_leads", { limit: 50 }),
-      runTool(db, "get_lead", { id: ids["Clínica Aurora"] }),
-      runTool(db, "list_drafts", { status: "pending" }),
-      runTool(db, "get_pipeline_counts", {}),
+      runTool(toolRt(), "search_leads", { limit: 50 }),
+      runTool(toolRt(), "get_lead", { id: ids["Clínica Aurora"] }),
+      runTool(toolRt(), "list_drafts", { status: "pending" }),
+      runTool(toolRt(), "get_pipeline_counts", {}),
+      runTool(toolRt(), "get_metrics", { days: "all" }),
+      runTool(toolRt(), "get_costs", {}),
+      runTool(toolRt(), "get_today", {}),
     ]);
     const text = out.map((o) => o.content).join();
     expect(text).toContain("Clínica Aurora");
@@ -79,7 +86,7 @@ describe("assistant tools", () => {
     ["too many rows", "search_leads", { limit: 500 }],
     ["an id that is not a uuid", "get_lead", { id: "1" }],
   ])("refuse %s", async (_n, name, input) => {
-    expect(await runTool(db, name, input)).toMatchObject({ isError: true, leads: [] });
+    expect(await runTool(toolRt(), name, input)).toMatchObject({ isError: true, leads: [] });
   });
 
   it("cap the rows and say how many there are", async () => {
@@ -91,7 +98,7 @@ describe("assistant tools", () => {
         source: "manual_csv" as const,
       })),
     );
-    const r = await runTool(db, "search_leads", { limit: 50 });
+    const r = await runTool(toolRt(), "search_leads", { limit: 50 });
     expect(r.leads).toHaveLength(50);
     expect(r.content).toContain('"total": 60');
   });

@@ -6,6 +6,7 @@ import { Badge, Blockers, EmptyState, PageHeader } from "./ui.tsx";
 
 export function CrmPage(p: {
   enabled: boolean;
+  demo: boolean;
   webhook: boolean;
   baseUrl: string | null;
   publicBaseUrl: string | null;
@@ -16,7 +17,7 @@ export function CrmPage(p: {
   flash: FlashMessage;
 }) {
   const missing = [
-    ...(p.enabled ? [] : ["CRM_BASE_URL and CRM_API_TOKEN are not set, so nothing is sent or read."]),
+    ...(p.enabled || p.demo ? [] : ["CRM_BASE_URL and CRM_API_TOKEN are not set, so nothing is sent or read."]),
     ...(p.enabled && !p.webhook
       ? [
           `CRM_WEBHOOK_SECRET is not set, so deals, opt-outs and erasures arrive only every ${p.config.pullMinutes} minutes.`,

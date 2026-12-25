@@ -1,7 +1,7 @@
 import type { AppConfig } from "@wbz/core";
 import type { companies, findings, scores } from "@wbz/db";
 import type { Draft, QueueItem } from "../services/drafts.ts";
-import { type FlashMessage, Layout } from "./layout.tsx";
+import { type FlashMessage, fmtDate, Layout } from "./layout.tsx";
 import { Blockers, EmptyState, PageHeader, TierBadge } from "./ui.tsx";
 
 export const CHANNEL_LABEL = { email: "Email", instagram_dm: "Instagram DM", linkedin_note: "LinkedIn note" } as const;
@@ -15,6 +15,10 @@ export function ApprovalsPage(p: {
   recipient: string | null;
   footer: string | null;
   limits: AppConfig["outreach"];
+  /** What the lead already got on this channel, for a follow-up. */
+  thread: { subject: string | null; body: string; sentAt: Date | null }[];
+  /** False: nobody reads the mailbox, so the operator has to look for an answer. */
+  repliesRead: boolean;
   draftingBlockers: string[];
   sendingBlockers: string[];
   undrafted: number;
@@ -79,14 +83,18 @@ function DraftReview(
   p: Parameters<typeof ApprovalsPage>[0] & { item: NonNullable<Parameters<typeof ApprovalsPage>[0]["item"]> },
 ) {
   const { draft: d, company: c } = p.item;
-  const siblings = p.queue.filter((q) => q.companyId === c.id && q.channel === d.channel);
+  const siblings = p.queue.filter((q) => q.companyId === c.id && q.channel === d.channel && q.step === d.step);
   const used = new Set(d.findingsUsed.map((f) => f.code));
   const base = `/approvals/${d.id}`;
   return (
     <div class="review">
       <section class="card">
         <div class="review-head">
-          <strong>{CHANNEL_LABEL[d.channel]}</strong> to {p.recipient ?? <span class="muted">no address any more</span>}
+          <strong>
+            {CHANNEL_LABEL[d.channel]}
+            {d.step > 0 && `, follow-up ${d.step}`}
+          </strong>{" "}
+          to {p.recipient ?? <span class="muted">no address any more</span>}
           {siblings.length > 1 && (
             <nav class="tabs" aria-label="Versions">
               {siblings.map((s) => (
@@ -97,6 +105,25 @@ function DraftReview(
             </nav>
           )}
         </div>
+        {d.step > 0 && !(d.channel === "email" && p.repliesRead) && (
+          <p class="note-box">
+            Check your {d.channel === "email" ? "inbox" : "Instagram"} for an answer first. If there is one, mark it in
+            the <a href="/outbox">Outbox</a> and this draft goes away.
+          </p>
+        )}
+        {p.thread.length > 0 && (
+          <details>
+            <summary>
+              What they already got ({p.thread.length} message{p.thread.length === 1 ? "" : "s"})
+            </summary>
+            {p.thread.map((m) => (
+              <>
+                <p class="small muted">{fmtDate(m.sentAt)}</p>
+                <pre class="wrap">{m.body}</pre>
+              </>
+            ))}
+          </details>
+        )}
         {d.angle && (
           <p class="small muted">
             Angle: {d.angle}

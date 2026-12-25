@@ -1,5 +1,6 @@
 import {
   countPainPhrases,
+  dayKeySP,
   type PageSpeedResult,
   PLACE_REVIEWS_FIELD_MASK,
   PLACES_FIELD_MASK,
@@ -9,7 +10,7 @@ import {
   type TextSearchResponse,
   textSearchResponseSchema,
 } from "@wbz/core";
-import { apiCache, campaigns, type DbOrTx, discoveryQueries } from "@wbz/db";
+import { apiCache, campaigns, type DbOrTx, discoveryQueries, placesSpend } from "@wbz/db";
 import { and, eq, gt, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { sha256Hex } from "../lib/hash.ts";
@@ -72,21 +73,31 @@ export async function chargePlacesRequest(
   costUsd: number,
   /** Requests to leave untouched for other work (search pages). The charge fails if it would eat into them. */
   reserve = 0,
+  now = new Date(),
 ): Promise<void> {
-  const [row] = await db
-    .update(campaigns)
-    .set({
-      placesRequestsUsed: sql`${campaigns.placesRequestsUsed} + 1`,
-      estCostUsd: sql`${campaigns.estCostUsd} + ${costUsd}`,
-    })
-    .where(
-      and(
-        eq(campaigns.id, campaignId),
-        lt(sql`${campaigns.placesRequestsUsed} + ${reserve}::int`, campaigns.placesRequestCap),
-      ),
-    )
-    .returning({ id: campaigns.id });
-  if (!row) throw new BudgetExhaustedError(campaignId);
+  await db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(campaigns)
+      .set({
+        placesRequestsUsed: sql`${campaigns.placesRequestsUsed} + 1`,
+        estCostUsd: sql`${campaigns.estCostUsd} + ${costUsd}`,
+      })
+      .where(
+        and(
+          eq(campaigns.id, campaignId),
+          lt(sql`${campaigns.placesRequestsUsed} + ${reserve}::int`, campaigns.placesRequestCap),
+        ),
+      )
+      .returning({ id: campaigns.id });
+    if (!row) throw new BudgetExhaustedError(campaignId);
+    await tx
+      .insert(placesSpend)
+      .values({ campaignId, day: dayKeySP(now), requests: 1, costUsd })
+      .onConflictDoUpdate({
+        target: [placesSpend.campaignId, placesSpend.day],
+        set: { requests: sql`${placesSpend.requests} + 1`, costUsd: sql`${placesSpend.costUsd} + ${costUsd}` },
+      });
+  });
 }
 
 /**
@@ -137,7 +148,7 @@ export async function placesTextSearch(
   if (hit) return { data: textSearchResponseSchema.parse(hit), cached: true };
 
   const key = requireKey(rt);
-  await chargePlacesRequest(rt.db, input.campaignId, cfg.textSearchCostUsd);
+  await chargePlacesRequest(rt.db, input.campaignId, cfg.textSearchCostUsd, 0, rt.now());
   await rt.placesLimiter.take();
   const json = await googleJson(
     rt,
@@ -205,7 +216,7 @@ export async function placeReviewSignals(
   if (hit) return hit as ReviewSignals;
   const key = requireKey(rt);
   const reserve = await discoveryReserve(rt.db, campaignId, cfg.maxPagesPerQuery);
-  await chargePlacesRequest(rt.db, campaignId, cfg.placeDetailsCostUsd, reserve);
+  await chargePlacesRequest(rt.db, campaignId, cfg.placeDetailsCostUsd, reserve, rt.now());
   await rt.placesLimiter.take();
   const url = `${placeDetailsUrl(placeId)}?languageCode=${encodeURIComponent(cfg.languageCode)}`;
   const json = await googleJson(

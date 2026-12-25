@@ -6,22 +6,30 @@ import { z } from "zod";
 import { logError } from "../lib/log.ts";
 import { ask, decideProposal, deleteChat, getChat, listChats } from "../services/assistant.ts";
 import { llmSpentToday } from "../services/llm.ts";
-import type { Runtime } from "../services/runtime.ts";
+import { metricsReport } from "../services/metrics.ts";
+import { inDemo, type Runtime } from "../services/runtime.ts";
 import { todayData } from "../services/today.ts";
 import { usageReport } from "../services/usage.ts";
 import { AssistantPage } from "../views/assistant.tsx";
 import type { FlashMessage } from "../views/layout.tsx";
+import { MetricsPage } from "../views/metrics.tsx";
 import { TodayPage } from "../views/today.tsx";
 import { UsagePage } from "../views/usage.tsx";
 import { type App, idParam } from "./shared.ts";
 
-/** Today, Usage and costs, and the Assistant. */
+/** Today, Metrics, Usage and costs, and the Assistant. */
 export function insightRoutes(app: App) {
   app.get("/", async (c) => {
     const { rt } = c.var;
     const flash =
       c.req.query("done") === "scoring" ? { kind: "ok" as const, text: "Scoring queued. Refresh in a minute." } : null;
     return c.html(<TodayPage data={await todayData(rt)} now={rt.now()} flash={flash} />);
+  });
+
+  app.get("/metrics", async (c) => {
+    const { rt } = c.var;
+    const range = z.enum(["30", "90", "180", "all"]).catch("90").parse(c.req.query("range"));
+    return c.html(<MetricsPage report={await metricsReport(rt, rt.now(), range)} />);
   });
 
   app.get("/usage", async (c) => {
@@ -53,7 +61,7 @@ export function insightRoutes(app: App) {
         chat={chat}
         chats={chats}
         leads={await leadNames(rt.db, chat?.messages.flatMap((m) => m.leadIds) ?? [])}
-        enabled={Boolean(rt.settings.env.ANTHROPIC_API_KEY)}
+        enabled={inDemo(rt) || Boolean(rt.settings.env.ANTHROPIC_API_KEY)}
         retentionDays={rt.settings.config.assistant.retentionDays}
         {...extra}
       />

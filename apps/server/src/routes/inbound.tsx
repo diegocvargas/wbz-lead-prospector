@@ -15,6 +15,7 @@ import {
 } from "../services/conversations.ts";
 import type { ActionResult } from "../services/drafts.ts";
 import { changeStage } from "../services/leads.ts";
+import { inDemo } from "../services/runtime.ts";
 import { botBlockers, whatsappBlockers } from "../services/wa-outbox.ts";
 import { CallsPage, ConversationPage, ConversationsPage, OUTCOMES } from "../views/inbound.tsx";
 import { decodeTimeCursor, encodeCursor } from "../views/ui.tsx";
@@ -54,7 +55,7 @@ export function inboundRoutes(app: App) {
     const [[qualification], leadCalls] = await Promise.all([
       db.select().from(qualifications).where(eq(qualifications.companyId, companyId)),
       db.select().from(calls).where(eq(calls.companyId, companyId)).orderBy(desc(calls.startsAt)),
-      markSeen(rt, id),
+      inDemo(rt) ? null : markSeen(rt, id),
     ]);
     return c.html(
       <ConversationPage

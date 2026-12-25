@@ -26,15 +26,18 @@ The system holds business contact data (LGPD), API keys that cost money, and a W
 | **LLM output** | Zod schema, one retry, then manual review. Rendered escaped, never as HTML. Links in drafts are only the expected `wa.me` and opt-out hosts | M3 ✅ |
 | **Outbound kill switch** | `OUTBOUND_ENABLED` env flag (default `false` outside production) checked right before every send, plus the daily cap and the suppression check at send time, not only at draft time | M3 ✅ |
 | **Secrets** | Only in env and Wrangler secrets. Validated at startup. Never logged. Keys restricted by API and referrer or IP where the provider allows it (Google key: Places and PageSpeed only). One key per environment. Never rotate `SUPPRESSION_SECRET`; rotate the others yearly or on any leak | M1 ✅, per key |
-| **Logs** | No bodies at info level. Phones and emails masked. No query strings. Request id on every line | M1 ✅ |
+| **Logs** | No bodies at info level. Phones and emails masked, also inside error messages (M5). No query strings. Request id on every line | M1 ✅ |
 | **Audit log** | Who did what: approvals, edits, sends, deletes, exports, opt-outs, config changes. Append-only table. `stage_events` already covers stages | M3 ✅ |
 | **Rate limits** | Per-IP limit on public routes. Per-provider token bucket on outgoing API calls, with response caching | Places/PageSpeed M2 ✅, `/o/*` M3 ✅, `/webhooks/*` M4 ✅ |
 | **Budget caps** | Per-campaign caps for Places and Claude, checked before the call, not after | M2 ✅, M3 ✅ ([ADR-0008](decisions/0008-claude-budgets.md)) |
 | **Dependencies** | Dependabot, `pnpm audit` in CI, lockfile frozen. New dependency only with a stated reason | M1 ✅ |
 | **CI and repo** | Least-privilege workflow permissions (`contents: read`). Branch protection on `main` (PR plus green CI). GitHub secret scanning and push protection on. Actions pinned to a major version | Turn on in GitHub settings now |
 | **Data lifecycle** | LGPD export and delete per lead. Suppressions as HMAC. Raw API responses and audit HTML kept 90 days, then pruned by a cron job. WhatsApp conversations are deleted after 180 days without a message. Google Places values expire after 30 days unless another source backs them ([ADR-0004](decisions/0004-google-places-retention.md)). Neon point-in-time restore on (7 days) | M1 ✅, pruning M2 ✅ |
-| **Dashboard assistant** | Read-only tools; writes are proposals the operator confirms; never sends outbound. See [assistant.md](assistant.md) | Read-only M3 ✅, proposals M4 ✅, M5 |
-| **Demo mode** | Separate deployment, separate database, seeded fake data, no outbound credentials at all. See [ADR-0003](decisions/0003-demo-separate-deployment.md) | M5 |
+| **Dashboard assistant** | Read-only tools; writes are proposals the operator confirms; never sends outbound. See [assistant.md](assistant.md) | M3 ✅, proposals M4 ✅, insights M5 ✅ |
+| **Demo mode** | Separate deployment, separate database, seeded fake data, no credentials at all (startup fails if one is set). Every request that is not a read is refused before any route. See [ADR-0003](decisions/0003-demo-separate-deployment.md) | M5 ✅ |
+| **Mailbox (IMAP)** | TLS only, opened read-only, nothing stored but "replied", "bounced" or "opted out". Text from a reply never goes to a model. Errors are stored as a code, not the server's words. Use a mailbox made for prospecting ([ADR-0014](decisions/0014-follow-ups-and-mailbox.md)) | M5 ✅ |
+| **Instagram API** | Business Discovery only, for professional accounts. Token sent in a header, never in a URL or a log. Hourly cap below Meta's ([ADR-0012](decisions/0012-instagram-business-discovery.md)) | M5 ✅ |
+| **CNPJ files** | Read on the operator's computer as untrusted text. Sole traders, the partners file and accountants' contacts are left out ([ADR-0013](decisions/0013-cnpj-import.md)) | M5 ✅ |
 
 ## Before each milestone merges
 

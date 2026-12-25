@@ -6,9 +6,12 @@ import {
   CALL_STATUSES,
   CAMPAIGN_STATUSES,
   CHANNELS,
+  CNPJ_RUN_STATUSES,
+  COMPANY_SIZES,
   DEDUPE_RULES,
   DRAFT_STATUSES,
   type DraftIssue,
+  INSTAGRAM_STATUSES,
   JOB_KINDS,
   JOB_STATUSES,
   LEAD_SOURCES,
@@ -31,12 +34,14 @@ import {
   bigserial,
   boolean,
   check,
+  date,
   doublePrecision,
   index,
   integer,
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   real,
   text,
   timestamp,
@@ -88,6 +93,12 @@ export const companies = pgTable(
     instagramHandle: text("instagram_handle"),
     niche: text("niche"),
     notes: text("notes"),
+    // Receita Federal open data.
+    legalName: text("legal_name"),
+    /** Main activity code (CNAE), digits only. */
+    cnae: text("cnae"),
+    companySize: text("company_size", { enum: COMPANY_SIZES }),
+    openedOn: date("opened_on"),
     /** Google place id: the only Places value the terms let us keep indefinitely. */
     placeId: text("place_id"),
     // Places content below expires after config.places.contentTtlDays (see prune job).
@@ -125,7 +136,7 @@ export const companies = pgTable(
     check("companies_group_not_self", sql`${t.groupId} <> ${t.id}`),
     index("companies_created_idx").on(t.createdAt, t.id),
     index("companies_match_name_trgm_idx").using("gin", sql`${t.matchName} gin_trgm_ops`),
-    check("companies_cnpj_format", sql`${t.cnpj} ~ '^[0-9]{14}$'`),
+    check("companies_cnpj_format", sql`${t.cnpj} ~ '^[0-9A-Z]{12}[0-9]{2}$'`),
     check("companies_state_format", sql`${t.state} ~ '^[A-Z]{2}$'`),
   ],
 );
@@ -445,6 +456,82 @@ export const scores = pgTable(
   (t) => [index("scores_company_idx").on(t.companyId, t.createdAt)],
 );
 
+/** The company's public Instagram profile, as Meta's Business Discovery gave it. Deleted when not read again in time. */
+export const instagramProfiles = pgTable(
+  "instagram_profiles",
+  {
+    companyId: uuid("company_id")
+      .primaryKey()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    handle: text("handle").notNull(),
+    status: text("status", { enum: INSTAGRAM_STATUSES }).notNull(),
+    bio: text("bio"),
+    website: text("website"),
+    followers: integer("followers"),
+    mediaCount: integer("media_count"),
+    lastPostAt: timestamp("last_post_at", { withTimezone: true }),
+    /** Posts in the 30 days before `fetchedAt`, counted from the latest 25. */
+    posts30d: integer("posts_30d").notNull().default(0),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("instagram_profiles_fetched_idx").on(t.fetchedAt)],
+);
+
+/**
+ * A selection of the Receita Federal data: activities × cities. Created in
+ * the dashboard, carried out by `pnpm cnpj:import` next to the downloaded files.
+ */
+export const cnpjRuns = pgTable("cnpj_runs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  niche: text("niche").notNull(),
+  cnaes: jsonb("cnaes").$type<string[]>().notNull(),
+  cities: jsonb("cities").$type<{ name: string; state: string }[]>().notNull(),
+  /** Only head offices, and only companies with an email or a phone. */
+  headOfficeOnly: boolean("head_office_only").notNull().default(true),
+  withContactOnly: boolean("with_contact_only").notNull().default(true),
+  /** Companies open for less than this many years are left out. */
+  minYears: integer("min_years").notNull().default(0),
+  maxLeads: integer("max_leads").notNull().default(500),
+  status: text("status", { enum: CNPJ_RUN_STATUSES }).notNull().default("pending"),
+  /** Month of the files, e.g. "2026-12". */
+  dataset: text("dataset"),
+  matched: integer("matched").notNull().default(0),
+  /** Matched but left out: sole traders, no contact, over the limit. */
+  skipped: integer("skipped").notNull().default(0),
+  created: integer("created").notNull().default(0),
+  merged: integer("merged").notNull().default(0),
+  review: integer("review").notNull().default(0),
+  suppressed: integer("suppressed").notNull().default(0),
+  error: text("error"),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+  ...timestamps,
+});
+
+/** Google Places spend per campaign and São Paulo day, so a period's cost can be told. */
+export const placesSpend = pgTable(
+  "places_spend",
+  {
+    campaignId: uuid("campaign_id")
+      .notNull()
+      .references(() => campaigns.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    requests: integer("requests").notNull(),
+    costUsd: doublePrecision("cost_usd").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.campaignId, t.day] }), index("places_spend_day_idx").on(t.day)],
+);
+
+/** Small pieces of state the app keeps for itself, such as how far the mailbox was read. Never contact data. */
+export const appState = pgTable("app_state", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").$type<Record<string, unknown>>().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date()),
+});
+
 /** A message the model wrote and the operator decides on. Nothing leaves without an approved draft. */
 export const drafts = pgTable(
   "drafts",
@@ -457,7 +544,7 @@ export const drafts = pgTable(
     generationId: uuid("generation_id").notNull(),
     channel: channelEnum("channel").notNull(),
     variant: text("variant", { enum: ["A", "B"] }).notNull(),
-    /** 0 = first contact. Follow-ups (M5) are 1 and 2. */
+    /** 0 = first contact. Follow-ups are 1 and 2. */
     step: integer("step").notNull().default(0),
     status: draftStatusEnum("status").notNull().default("pending"),
     subject: text("subject"),

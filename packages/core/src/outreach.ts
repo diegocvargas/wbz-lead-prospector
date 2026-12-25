@@ -100,7 +100,7 @@ export function checkDraft(d: DraftCheckInput): DraftIssue[] {
     if (!d.subject?.trim()) error("The email has no subject.");
     else {
       if (/[\r\n]/.test(d.subject)) error("The subject must be a single line.");
-      if (countWords(d.subject) > d.limits.subjectMaxWords)
+      if (countWords(d.subject.replace(/^re:\s*/i, "")) > d.limits.subjectMaxWords)
         warn(`Subject has more than ${d.limits.subjectMaxWords} words.`);
     }
     if (words > d.limits.emailMaxWords) warn(`Email has ${words} words (limit ${d.limits.emailMaxWords}).`);
@@ -152,7 +152,9 @@ export function availableChannels(l: {
 
 const GENERIC_MAILBOX =
   /^(contato|atendimento|comercial|vendas|recepcao|secretaria|agendamento|agenda|clinica|consultorio|escritorio|loja|sac|info|hello|oi|ola|falecom|faleconosco|adm|administrativo|financeiro|contact)\b/;
-const FREE_MAIL = /@(gmail|hotmail|outlook|yahoo|live|icloud|uol|bol|terra)\./;
+const FREE_MAIL =
+  /@(gmail|hotmail|outlook|yahoo|live|icloud|uol|bol|terra|ig|globo|msn|me|proton|protonmail|zipmail|r7)\./;
+export const isFreeMail = (email: string) => FREE_MAIL.test(email);
 const JUNK_MAIL =
   /@(example|exemplo|domain|dominio|email|sentry|wixpress|wix)\.|@.*\.(png|jpe?g|gif|webp|svg)$|^(no-?reply|exemplo|seuemail|email)@/;
 

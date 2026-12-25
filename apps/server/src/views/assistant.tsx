@@ -5,11 +5,7 @@ import { Badge, Blockers, PageHeader } from "./ui.tsx";
 
 type Chat = typeof assistantChats.$inferSelect;
 
-const EXAMPLES = [
-  "Quais leads A ainda não têm rascunho?",
-  "Quantos leads temos em cada etapa?",
-  "Quais clínicas não têm agendamento online?",
-];
+const EXAMPLES = ["O que eu faço hoje?", "Qual nicho responde mais?", "Quais leads A ainda não têm rascunho?"];
 
 export function AssistantPage(p: {
   chat: { chat: Chat; messages: (typeof assistantMessages.$inferSelect)[] } | null;

@@ -2,7 +2,7 @@ import { type BookingProvider, type Interval, openSlots, slotAllowed } from "@wb
 import type { DbOrTx } from "@wbz/db";
 import { z } from "zod";
 import { enqueue } from "./jobs.ts";
-import type { Runtime } from "./runtime.ts";
+import { inDemo, type Runtime } from "./runtime.ts";
 
 /**
  * The operator's calendar, behind one interface: Google Calendar or Cal.com
@@ -57,6 +57,7 @@ export interface Calendar {
 
 /** Why the bot can't book, in words for the dashboard. Empty = booking is on. */
 export function bookingBlockers(rt: Pick<Runtime, "settings">): string[] {
+  if (inDemo(rt)) return [];
   const { env, config } = rt.settings;
   const { provider, calEventTypeId } = config.booking;
   if (!provider) return ["booking.provider is not set in APP_CONFIG"];

@@ -26,9 +26,12 @@ import { logAction } from "./audit-log.ts";
 import { leadConversations, transcript } from "./conversations.ts";
 import { type ActionResult, regenerateDraft } from "./drafts.ts";
 import { addNote, changeStage, getGroup, listLeads } from "./leads.ts";
-import { asData, callClaude, LlmBudgetError, LlmOffError, textOf } from "./llm.ts";
+import { asData, callClaude, LlmBudgetError, LlmOffError, llmSpentToday, textOf } from "./llm.ts";
+import { metricsReport, type Rate, SMALL_SAMPLE } from "./metrics.ts";
 import type { Runtime } from "./runtime.ts";
 import { latestScore } from "./scoring.ts";
+import { todayData } from "./today.ts";
+import { usageReport } from "./usage.ts";
 
 /**
  * Dashboard assistant (docs/assistant.md, step 2). The model picks from typed
@@ -44,7 +47,7 @@ interface Tool {
   description: string;
   schema: z.ZodObject;
   /** Returns the data plus the leads it is about. */
-  run: (db: DbOrTx, input: never) => Promise<ToolOutput>;
+  run: (db: DbOrTx, input: never, rt: Runtime) => Promise<ToolOutput>;
 }
 interface ToolOutput {
   data: unknown;
@@ -54,8 +57,11 @@ interface ToolOutput {
 const tool = <S extends z.ZodObject>(
   description: string,
   schema: S,
-  run: (db: DbOrTx, input: z.infer<S>) => Promise<ToolOutput>,
+  run: (db: DbOrTx, input: z.infer<S>, rt: Runtime) => Promise<ToolOutput>,
 ): Tool => ({ description, schema, run: run as Tool["run"] });
+
+const cents = (usd: number) => Math.round(usd * 10_000) / 10_000;
+const percent = (part: number, whole: number) => (whole ? Math.round((part / whole) * 1000) / 10 : null);
 
 const PROPOSED =
   "Shown to the operator as a button. Nothing changes until they press it: say so, don't say it is done.";
@@ -248,6 +254,98 @@ export const ASSISTANT_TOOLS: Record<string, Tool> = {
       };
     },
   ),
+  get_metrics: tool(
+    "Results of the outreach for leads first contacted in the period: funnel, reply rates (by niche, channel, version A/B, first message or follow-up), calls booked per week, cost per qualified lead and per campaign.",
+    z.object({ days: z.enum(["30", "90", "180", "all"]).optional().describe("Default 90") }),
+    async (_db, i, rt) => {
+      const r = await metricsReport(rt, rt.now(), i.days ?? "90");
+      const rate = (rows: Rate[], unit: string) =>
+        rows.slice(0, ROWS).map((x) => ({
+          name: x.key,
+          [unit]: x.sent,
+          replied: x.replied,
+          reply_rate_pct: percent(x.replied, x.sent),
+          ...(x.sent < SMALL_SAMPLE ? { small_sample: true } : {}),
+        }));
+      return {
+        data: {
+          period_days: r.range,
+          messages_sent: r.messages,
+          bounced: r.bounced,
+          asked_to_stop: r.optedOut,
+          funnel: Object.fromEntries(r.funnel.map((f) => [f.stage, f.leads])),
+          reply_rate_pct: percent(r.funnel[1]?.leads ?? 0, r.funnel[0]?.leads ?? 0),
+          by_niche: rate(r.byNiche, "leads"),
+          by_channel: rate(r.byChannel, "messages"),
+          by_version: rate(r.byVariant, "messages"),
+          by_step: rate(r.byStep, "messages"),
+          calls_booked_per_week: r.weeks,
+          qualified: r.qualified,
+          cost_per_qualified_usd: r.costPerQualified && cents(r.costPerQualified),
+          campaigns: r.perCampaign.slice(0, ROWS).map(({ id: _id, usd, ...c }) => ({ ...c, cost_usd: cents(usd) })),
+        },
+        leads: [],
+      };
+    },
+  ),
+  get_costs: tool(
+    "What was spent: Claude today against its daily caps, and Claude (by use), Google Places and WhatsApp over the last 30 days, in US dollars. For cost per lead use get_metrics.",
+    z.object({}),
+    async (db, _i, rt) => {
+      const now = rt.now();
+      const { llm, whatsapp } = rt.settings.config;
+      const [usage, metrics, agent] = await Promise.all([
+        usageReport(db, now),
+        metricsReport(rt, now, "30"),
+        llmSpentToday(db, now, "whatsapp"),
+      ]);
+      return {
+        data: {
+          claude_today: { usd: cents(await llmSpentToday(db, now)), cap_usd: llm.dailyBudgetUsd },
+          whatsapp_agent_today: { usd: cents(agent), cap_usd: llm.agentDailyBudgetUsd },
+          last_30_days: {
+            claude_usd: cents(usage.month),
+            claude_by_use: usage.byPurpose.map((x) => ({ use: x.purpose, calls: x.calls, usd: cents(x.usd) })),
+            google_places_usd: cents(metrics.cost.places),
+            whatsapp_usd: cents(usage.whatsappMessages * whatsapp.messageCostUsd),
+            whatsapp_messages: usage.whatsappMessages,
+          },
+          campaigns_since_start: usage.perCampaign.map((c) => ({
+            name: c.name,
+            claude_usd: cents(c.llmUsed),
+            claude_cap_usd: c.llmCap,
+            places_requests: c.placesUsed,
+            places_request_cap: c.placesCap,
+          })),
+        },
+        leads: [],
+      };
+    },
+  ),
+  get_today: tool(
+    "What is waiting for the operator now: calls today, conversations to answer, replies, drafts to review, messages to send by hand, new tier A leads and problems. Use it for 'what should I do today?'.",
+    z.object({}),
+    async (_db, _i, rt) => {
+      const d = await todayData(rt);
+      return {
+        data: {
+          calls_today: d.todaysCalls.map((c) => ({ at: c.call.startsAt, lead: c.name, status: c.call.status })),
+          whatsapp_waiting_for_operator: d.waiting.length,
+          replies_this_week: d.replies.map((r) => ({ lead: r.name, at: r.at, how: r.note })),
+          drafts_to_review: d.pendingDrafts,
+          messages_to_send_by_hand: d.byHand,
+          top_leads: d.topLeads.map((l) => ({ name: l.name, city: l.city, priority: l.priority, stage: l.stage })),
+          emails: { waiting_to_go: d.queued, sent_today: d.sentToday, daily_cap: d.dailyCap, failed: d.failed },
+          leads_without_score: d.unscored,
+          leads_without_draft: d.undrafted,
+          stopped_jobs: d.dead,
+          campaigns_out_of_budget: d.overBudget.map((c) => c.name),
+          off: [...d.draftingBlockers, ...d.sendingBlockers],
+        },
+        leads: [...new Set([...d.replies.map((r) => r.id), ...d.topLeads.map((l) => l.id)])],
+      };
+    },
+  ),
   summarize_conversation: tool(
     `The WhatsApp conversation with a lead (its last ${TRANSCRIPT_ROWS} messages), what the bot learned and the booked calls, for you to summarize. Phones and emails are hidden.`,
     z.object({ lead_id: z.uuid() }),
@@ -339,7 +437,7 @@ export const ASSISTANT_TOOLS: Record<string, Tool> = {
 
 /** Validate and run one tool call. Problems go back to the model as an error result. */
 export async function runTool(
-  db: DbOrTx,
+  rt: Runtime,
   name: string,
   input: unknown,
 ): Promise<{ content: string; isError: boolean; leads: string[]; proposal?: AssistantProposal }> {
@@ -353,7 +451,7 @@ export async function runTool(
       leads: [],
     };
   }
-  const { data, leads, proposal } = await t.run(db, parsed.data as never);
+  const { data, leads, proposal } = await t.run(rt.db, parsed.data as never, rt);
   return { content: asData(name, data), isError: false, leads, ...(proposal ? { proposal } : {}) };
 }
 
@@ -418,7 +516,7 @@ export async function ask(
       messages.push({ role: "assistant", content: msg.content });
       const results: Anthropic.ToolResultBlockParam[] = [];
       for (const c of calls) {
-        const r = await runTool(rt.db, c.name, c.input);
+        const r = await runTool(rt, c.name, c.input);
         used.push(c.name);
         for (const id of r.leads) leads.add(id);
         if (r.proposal && proposals.length < 10) proposals.push(r.proposal);

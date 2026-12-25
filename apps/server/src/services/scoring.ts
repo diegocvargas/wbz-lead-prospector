@@ -1,15 +1,18 @@
 import {
   finalScore,
   type HtmlChecks,
+  type InstagramFacts,
   type RuleScores,
   type ScoreAdjustment,
   scoreAdjustmentSchema,
   scoreByRules,
+  yearsSince,
 } from "@wbz/core";
 import { type audits, companies, type DbOrTx, type findings, scores, stageEvents } from "@wbz/db";
 import { and, desc, eq, isNotNull, isNull, ne } from "drizzle-orm";
 import { latestAudit } from "./audit.ts";
 import { queueDrafts } from "./drafts.ts";
+import { factsOf, freshProfile } from "./instagram.ts";
 import { dispatch, enqueue } from "./jobs.ts";
 import { asData, askStructured, campaignOf, LlmBudgetError, LlmOffError, LlmOutputError, sellerBlock } from "./llm.ts";
 import type { Runtime } from "./runtime.ts";
@@ -40,6 +43,7 @@ export async function runScore(rt: Runtime, payload: Record<string, unknown>) {
   const members = await groupMembers(rt.db, company);
   const html = audit.audit.htmlChecks as HtmlChecks | null;
   const cfg = rt.settings.config.scoring;
+  const instagram = factsOf(await freshProfile(rt, company));
   const rules = scoreByRules(
     {
       niche: company.niche,
@@ -54,11 +58,22 @@ export async function runScore(rt: Runtime, payload: Record<string, unknown>) {
       locations: members.length || 1,
       domain: company.domain,
       email: company.email,
+      instagramFollowers: instagram?.followers ?? null,
+      companySize: company.companySize,
+      companyYears: yearsSince(company.openedOn, rt.now()),
     },
     cfg,
   );
 
-  const { adjustment, llmStatus } = await adjust(rt, company, audit.audit, audit.findings, rules, members.length);
+  const { adjustment, llmStatus } = await adjust(
+    rt,
+    company,
+    audit.audit,
+    audit.findings,
+    rules,
+    members.length,
+    instagram,
+  );
   const final = finalScore(rules, adjustment, cfg);
   const now = rt.now();
 
@@ -118,6 +133,7 @@ async function adjust(
   found: Finding[],
   rules: RuleScores,
   units: number,
+  instagram: InstagramFacts | null,
 ): Promise<{ adjustment: ScoreAdjustment | null; llmStatus: "ok" | "off" | "budget" | "failed" }> {
   const { config } = rt.settings;
   const input = {
@@ -127,6 +143,9 @@ async function adjust(
     platform: company.platform,
     site_status: audit.status,
     has_instagram: Boolean(company.instagramHandle),
+    instagram: instagram && { followers: instagram.followers, posts_last_30_days: instagram.posts30d },
+    company_size: company.companySize,
+    opened_on: company.openedOn,
     google_rating: company.googleRating,
     google_reviews: company.googleReviewCount,
     units,

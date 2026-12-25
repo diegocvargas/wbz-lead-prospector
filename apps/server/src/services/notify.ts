@@ -1,8 +1,9 @@
 import { maskContacts, type NotifyEvent, slotLabel } from "@wbz/core";
 import { calls, companies, type DbOrTx } from "@wbz/db";
 import { eq } from "drizzle-orm";
+import { digestLines } from "./digest.ts";
 import { enqueue } from "./jobs.ts";
-import type { Runtime } from "./runtime.ts";
+import { inDemo, type Runtime } from "./runtime.ts";
 
 /**
  * Messages to the operator (Telegram or email), never to a lead. They carry
@@ -10,13 +11,14 @@ import type { Runtime } from "./runtime.ts";
  */
 
 const TITLE: Record<NotifyEvent, string> = {
-  new_reply: "💬 Novo contato no WhatsApp",
+  new_reply: "💬 Nova resposta",
   qualified: "⭐ Lead qualificado",
   call_booked: "📅 Conversa agendada",
   call_changed: "📅 Mudança em uma conversa agendada",
   handoff: "🙋 Precisa de você",
   waiting_message: "💬 Mensagem esperando sua resposta",
   problem: "⚠️ Algo falhou",
+  daily_digest: "☀️ Resumo do dia",
 };
 
 export interface Notice {
@@ -27,6 +29,7 @@ export interface Notice {
 }
 
 export function notificationBlockers(rt: Pick<Runtime, "settings" | "email">): string[] {
+  if (inDemo(rt)) return [];
   const { env, config } = rt.settings;
   const { channel, email } = config.notifications;
   if (channel === "none") return ["notifications.channel is not set in APP_CONFIG"];
@@ -62,6 +65,7 @@ export async function queueNotice(
 export async function runNotify(rt: Runtime, payload: Record<string, unknown>) {
   const event = payload.event as NotifyEvent;
   const n = payload as Notice;
+  if (event === "daily_digest") return deliver(rt, TITLE[event], await digestLines(rt));
   const [company] = n.companyId
     ? await rt.db.select({ name: companies.name }).from(companies).where(eq(companies.id, n.companyId))
     : [];

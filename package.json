@@ -20,6 +20,7 @@
     "db:up": "docker compose up -d --wait postgres",
     "db:migrate:test": "pnpm --filter @wbz/db migrate:test",
     "eval:assistant": "pnpm --filter @wbz/server eval:assistant",
+    "cnpj:import": "pnpm --filter @wbz/server cnpj:import",
     "calendar:auth": "pnpm --filter @wbz/server calendar:auth"
   },
   "devDependencies": {

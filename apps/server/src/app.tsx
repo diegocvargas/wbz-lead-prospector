@@ -23,11 +23,13 @@ import { parseTable } from "./lib/csv.ts";
 import type { Settings } from "./lib/env.ts";
 import { logError, logPath, requestLog } from "./lib/log.ts";
 import { crmRoutes } from "./routes/crm.tsx";
+import { demoFrameAncestors, demoGuard } from "./routes/demo.tsx";
 import { inboundRoutes } from "./routes/inbound.tsx";
 import { insightRoutes } from "./routes/insights.tsx";
 import { optOutRoutes } from "./routes/opt-out.tsx";
 import { outreachRoutes } from "./routes/outreach.tsx";
 import { type AppEnv, type AppIo, definedOnly, idParam, nonEmpty, type ResolveDeps } from "./routes/shared.ts";
+import { sourceRoutes } from "./routes/sources.tsx";
 import { webhookRoutes } from "./routes/webhooks.ts";
 import { latestAudit } from "./services/audit.ts";
 import { bookingBlockers } from "./services/calendar.ts";
@@ -42,7 +44,9 @@ import {
   updateCampaignLlmBudget,
 } from "./services/discovery.ts";
 import { draftingBlockers, leadDrafts } from "./services/drafts.ts";
+import { leadFollowUp } from "./services/follow-ups.ts";
 import { ImportTooLargeError, runImport } from "./services/import.ts";
+import { getProfile, instagramEnabled } from "./services/instagram.ts";
 import { enqueue, listJobs, retryJob } from "./services/jobs.ts";
 import {
   addSuppression,
@@ -60,6 +64,7 @@ import {
   mergeCandidate,
   ungroupLead,
 } from "./services/leads.ts";
+import { mailboxProblems, mailboxState } from "./services/mailbox.ts";
 import { notificationBlockers, sendTestNotice } from "./services/notify.ts";
 import { leadMessages, sendingBlockers } from "./services/outbox.ts";
 import { type JobQueue, placesLimiter, type Runtime } from "./services/runtime.ts";
@@ -77,6 +82,17 @@ import { CSS } from "./views/styles.ts";
 import { SuppressionsPage } from "./views/suppressions.tsx";
 import { decodeCursor, decodeTimeCursor, encodeCursor } from "./views/ui.tsx";
 
+const DEMO = ["this is the demo"];
+const DEMO_OFF = {
+  drafting: DEMO,
+  sending: DEMO,
+  bot: DEMO,
+  booking: DEMO,
+  notifications: DEMO,
+  mailbox: DEMO,
+  instagram: DEMO,
+};
+
 const NO_QUEUE: JobQueue = {
   async send() {
     // Without a queue the cron sweep picks the job up from the table.
@@ -92,11 +108,14 @@ const LEAD_DONE: Record<string, string> = {
   score: "Scoring queued. Refresh in a minute.",
   drafts: "Drafts are being written. Refresh in a minute.",
   crm: "On its way to the CRM. Refresh in a minute.",
+  instagram: "Reading the Instagram profile. Refresh in a minute.",
+  handle: "Instagram handle saved.",
 };
 
 export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
   const app = new Hono<AppEnv>();
   const { env, config } = settings;
+  const demo = env.ENVIRONMENT === "demo";
 
   app.use(requestLog);
   app.use(
@@ -109,11 +128,12 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
         connectSrc: ["'self'"],
         imgSrc: ["'self'"],
         formAction: ["'self'"],
-        frameAncestors: ["'none'"],
+        frameAncestors: demo ? demoFrameAncestors(config.brand.websiteUrl) : ["'none'"],
         baseUri: ["'none'"],
       },
+      xFrameOptions: demo ? false : "DENY",
       referrerPolicy: "same-origin",
-      strictTransportSecurity: env.ENVIRONMENT === "production" ? "max-age=63072000; includeSubDomains" : false,
+      strictTransportSecurity: demo || env.ENVIRONMENT === "production" ? "max-age=63072000; includeSubDomains" : false,
     }),
   );
   app.use(async (c, next) => {
@@ -121,6 +141,8 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
     // Lead data must never land in a shared or browser cache.
     if (!c.res.headers.has("Cache-Control")) c.header("Cache-Control", "no-store");
   });
+
+  if (demo) demoGuard(app, settings);
 
   app.get("/favicon.ico", (c) => c.body(null, 204));
 
@@ -160,6 +182,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
       placesLimiter: placesLimiter(config.places.ratePerSecond),
       prompts: io.prompts,
       email: io.email,
+      mailbox: io.mailbox ?? null,
     });
     try {
       await next();
@@ -188,6 +211,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
   outreachRoutes(app);
   crmRoutes(app);
   inboundRoutes(app);
+  sourceRoutes(app);
 
   // ---- Leads ---------------------------------------------------------------
 
@@ -270,19 +294,33 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
     const lead = await getLead(c.var.db, id);
     if (!lead) return c.notFound();
     const tab = z.enum(LEAD_TABS).catch("overview").parse(c.req.query("tab"));
-    const [score, drafts, sent, audit, pendingAudit, group, links, threads, [qualification], leadCalls] =
-      await Promise.all([
-        latestScore(c.var.db, id),
-        leadDrafts(c.var.db, id),
-        leadMessages(c.var.db, id),
-        latestAudit(c.var.db, id),
-        auditPending(c.var.db, id),
-        getGroup(c.var.db, lead.company),
-        linksOf(c.var.db, id),
-        leadConversations(c.var.db, id),
-        c.var.db.select().from(qualifications).where(eq(qualifications.companyId, id)),
-        c.var.db.select().from(calls).where(eq(calls.companyId, id)).orderBy(desc(calls.startsAt)),
-      ]);
+    const [
+      score,
+      drafts,
+      sent,
+      audit,
+      pendingAudit,
+      group,
+      links,
+      threads,
+      [qualification],
+      leadCalls,
+      profile,
+      followUp,
+    ] = await Promise.all([
+      latestScore(c.var.db, id),
+      leadDrafts(c.var.db, id),
+      leadMessages(c.var.db, id),
+      latestAudit(c.var.db, id),
+      auditPending(c.var.db, id),
+      getGroup(c.var.db, lead.company),
+      linksOf(c.var.db, id),
+      leadConversations(c.var.db, id),
+      c.var.db.select().from(qualifications).where(eq(qualifications.companyId, id)),
+      c.var.db.select().from(calls).where(eq(calls.companyId, id)).orderBy(desc(calls.startsAt)),
+      getProfile(c.var.db, id),
+      leadFollowUp(c.var.rt, id),
+    ]);
     const text = LEAD_DONE[c.req.query("added") ?? ""];
     return c.html(
       <LeadPage
@@ -298,8 +336,10 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
         conversations={threads}
         qualification={qualification ?? null}
         calls={leadCalls}
+        instagram={{ profile, enabled: demo || instagramEnabled(c.var.rt) }}
         draftingBlockers={draftingBlockers(c.var.rt)}
-        assistantEnabled={Boolean(env.ANTHROPIC_API_KEY)}
+        followUp={followUp}
+        assistantEnabled={demo || Boolean(env.ANTHROPIC_API_KEY)}
         crm={{ links, enabled: crmEnabled(c.var.rt), baseUrl: env.CRM_BASE_URL ?? null }}
       />,
     );
@@ -342,7 +382,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
 
   app.get("/leads/:id/export", async (c) => {
     const id = idParam(c.req.param("id"));
-    const data = await exportLead(c.var.db, id);
+    const data = await exportLead(c.var.db, id, { log: !demo });
     if (!data) return c.notFound();
     c.header("Content-Disposition", `attachment; filename="lead-${id}.json"`);
     return c.json(data);
@@ -540,7 +580,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
 
   // ---- Campaigns -----------------------------------------------------------
 
-  const discoveryEnabled = Boolean(env.GOOGLE_API_KEY);
+  const discoveryEnabled = demo || Boolean(env.GOOGLE_API_KEY);
 
   app.get("/campaigns", async (c) => {
     const done = c.req.query("done");
@@ -692,7 +732,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
 
   // ---- Settings (read-only) -------------------------------------------------
 
-  const settingsPage = (rt: Runtime, flash: FlashMessage = null) => (
+  const settingsPage = async (rt: Runtime, flash: FlashMessage = null) => (
     <SettingsPage
       flash={flash}
       config={config}
@@ -700,13 +740,19 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
       authMode={env.AUTH_MODE}
       outbound={env.OUTBOUND_ENABLED}
       publicBaseUrl={env.PUBLIC_BASE_URL ?? null}
-      blockers={{
-        drafting: draftingBlockers(rt),
-        sending: sendingBlockers(rt),
-        bot: botBlockers(rt),
-        booking: bookingBlockers(rt),
-        notifications: notificationBlockers(rt),
-      }}
+      blockers={
+        demo
+          ? DEMO_OFF
+          : {
+              drafting: draftingBlockers(rt),
+              sending: sendingBlockers(rt),
+              bot: botBlockers(rt),
+              booking: bookingBlockers(rt),
+              notifications: notificationBlockers(rt),
+              mailbox: mailboxProblems(rt, await mailboxState(rt)),
+              instagram: instagramEnabled(rt) ? [] : ["INSTAGRAM_ACCESS_TOKEN is not set"],
+            }
+      }
       secrets={[
         ["DATABASE_URL", Boolean(env.DATABASE_URL), "Postgres connection"],
         ["SUPPRESSION_SECRET", Boolean(env.SUPPRESSION_SECRET), "Keys opt-out hashes. Never rotate."],
@@ -716,6 +762,8 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
           Boolean(env.ANTHROPIC_API_KEY),
           "Claude: score adjustment, drafts, assistant, WhatsApp agent",
         ],
+        ["INSTAGRAM_ACCESS_TOKEN", Boolean(env.INSTAGRAM_ACCESS_TOKEN), "Reads public business profiles"],
+        ["IMAP_URL", Boolean(env.IMAP_URL), "Reads replies and bounces from the sending mailbox"],
         ["SMTP_URL", Boolean(env.SMTP_URL), "Mailbox that sends the approved emails"],
         ["CRM_API_TOKEN", Boolean(env.CRM_API_TOKEN), "Sends leads to the CRM and reads its changes"],
         ["CRM_WEBHOOK_SECRET", Boolean(env.CRM_WEBHOOK_SECRET), "Checks the CRM's webhooks"],
@@ -730,11 +778,11 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
     />
   );
 
-  app.get("/settings", (c) => c.html(settingsPage(c.var.rt)));
+  app.get("/settings", async (c) => c.html(await settingsPage(c.var.rt)));
 
   app.post("/settings/test-notification", async (c) => {
     const r = await sendTestNotice(c.var.rt);
-    return c.html(settingsPage(c.var.rt, { kind: r.ok ? "ok" : "error", text: r.text }));
+    return c.html(await settingsPage(c.var.rt, { kind: r.ok ? "ok" : "error", text: r.text }));
   });
 
   // ---- Errors --------------------------------------------------------------

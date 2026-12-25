@@ -4,7 +4,7 @@ import { and, asc, eq, inArray, isNull, lt, or } from "drizzle-orm";
 import { sendWhatsApp, WhatsAppError } from "../lib/whatsapp.ts";
 import { DeferJobError, dispatch, enqueue } from "./jobs.ts";
 import { queueNotice } from "./notify.ts";
-import type { Runtime } from "./runtime.ts";
+import { inDemo, type Runtime } from "./runtime.ts";
 import { conversationSuppressed } from "./suppression.ts";
 
 /**
@@ -18,6 +18,7 @@ export type WaMessage = typeof waMessages.$inferSelect;
 
 /** Why nothing can go out on WhatsApp, in words for the dashboard. Empty = on. */
 export function whatsappBlockers(rt: Pick<Runtime, "settings">): string[] {
+  if (inDemo(rt)) return [];
   const { env, config } = rt.settings;
   return [
     ...(env.WHATSAPP_ACCESS_TOKEN ? [] : ["The WHATSAPP_* variables are not set"]),
@@ -29,7 +30,7 @@ export function whatsappBlockers(rt: Pick<Runtime, "settings">): string[] {
 /** And why the bot does not answer. */
 export const botBlockers = (rt: Pick<Runtime, "settings">): string[] => [
   ...whatsappBlockers(rt),
-  ...(rt.settings.env.ANTHROPIC_API_KEY ? [] : ["ANTHROPIC_API_KEY is not set"]),
+  ...(rt.settings.env.ANTHROPIC_API_KEY || inDemo(rt) ? [] : ["ANTHROPIC_API_KEY is not set"]),
 ];
 
 /** Add a message to the thread and queue its send. Dispatch the returned job after commit. */
