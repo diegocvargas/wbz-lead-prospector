@@ -460,7 +460,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
   });
 
   app.post("/dedupe/:id/merge", async (c) => {
-    const keptId = await mergeCandidate(c.var.db, idParam(c.req.param("id")));
+    const keptId = await mergeCandidate(c.var.db, idParam(c.req.param("id")), env.SUPPRESSION_SECRET);
     if (!keptId) return c.notFound();
     return c.redirect("/dedupe?done=merged", 303);
   });

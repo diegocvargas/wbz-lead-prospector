@@ -54,7 +54,8 @@ export function smtpSender(url: string, timeoutMs: number): EmailSender {
       try {
         const info = await transport.sendMail({
           from: mail.from,
-          to: mail.to,
+          // As an object, so it is never parsed as a list of addresses.
+          to: { name: "", address: mail.to },
           replyTo: mail.replyTo,
           subject: mail.subject,
           text: mail.text,

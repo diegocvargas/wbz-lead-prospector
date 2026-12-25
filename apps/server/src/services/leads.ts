@@ -367,7 +367,7 @@ const FILLABLE = [
  * empty ones are filled from B, and B's contacts, provenance, timeline and
  * import rows move to A. B is then deleted.
  */
-export async function mergeCandidate(db: Db, candidateId: string) {
+export async function mergeCandidate(db: Db, candidateId: string, secret: string) {
   return db.transaction(async (tx) => {
     const [cand] = await tx
       .select()
@@ -385,6 +385,14 @@ export async function mergeCandidate(db: Db, candidateId: string) {
     const keep = rows.find((r) => r.id === keepId);
     const drop = rows.find((r) => r.id === dropId);
     if (!keep || !drop) return null;
+
+    // The two can hold different contact details, so an opt-out of one goes to both before the data is joined.
+    const optedOut = keep.stage === "opted_out" || drop.stage === "opted_out";
+    if (optedOut) {
+      for (const id of [keepId, dropId]) {
+        await optOutLead(tx, id, { secret, reason: "a merged duplicate had opted out", actor: "user" });
+      }
+    }
 
     const fill: Partial<Record<(typeof FILLABLE)[number], string>> = {};
     for (const key of FILLABLE) {
@@ -434,11 +442,23 @@ export async function mergeCandidate(db: Db, candidateId: string) {
 
     await tx.insert(stageEvents).values({
       companyId: keepId,
-      fromStage: keep.stage,
-      toStage: keep.stage,
+      fromStage: optedOut ? "opted_out" : keep.stage,
+      toStage: optedOut ? "opted_out" : keep.stage,
       actor: "user",
       note: `merged duplicate "${drop.name}" (${cand.rule})`,
     });
+    // A reply (or any later stage) on the dropped lead carries over, so nobody writes a first message again.
+    if (!optedOut && !CONTACTABLE_STAGES.includes(drop.stage) && CONTACTABLE_STAGES.includes(keep.stage)) {
+      await stopOutreach(tx, [keepId], `a merged duplicate was already "${drop.stage}"`);
+      await tx.update(companies).set({ stage: drop.stage }).where(eq(companies.id, keepId));
+      await tx.insert(stageEvents).values({
+        companyId: keepId,
+        fromStage: keep.stage,
+        toStage: drop.stage,
+        actor: "user",
+        note: `stage of the merged duplicate "${drop.name}"`,
+      });
+    }
     return keepId;
   });
 }

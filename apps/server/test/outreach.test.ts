@@ -6,6 +6,7 @@ import {
   campaigns,
   companies,
   contacts,
+  dedupeCandidates,
   drafts,
   findings,
   jobs,
@@ -28,7 +29,7 @@ import {
   rejectDraft,
 } from "../src/services/drafts.ts";
 import { sweepJobs } from "../src/services/jobs.ts";
-import { addSuppression, changeStage, deleteLead, exportLead } from "../src/services/leads.ts";
+import { addSuppression, changeStage, deleteLead, exportLead, mergeCandidate } from "../src/services/leads.ts";
 import { actOnMessage, optOutUrl } from "../src/services/outbox.ts";
 import { runPrune } from "../src/services/prune.ts";
 import type { ManualQueue, Runtime } from "../src/services/runtime.ts";
@@ -569,6 +570,26 @@ describe("opt-out", () => {
     // Permanent: no way back by hand.
     expect(await changeStage(db, c.id, "scored", null, SECRET)).toBe("opted_out");
     expect(await stageOf(c.id)).toBe("opted_out");
+  });
+
+  it.each([
+    ["kept", "opted_out"],
+    ["dropped", "opted_out"],
+    ["dropped", "replied"],
+  ] as const)("merging carries over that the %s lead %s", async (which, stage) => {
+    const keep = await lead({ name: "Fica", domain: "fica.test", email: "a@fica.test" });
+    const drop = await lead({ name: "Sai", domain: "sai.test", email: "b@sai.test" });
+    await changeStage(db, which === "kept" ? keep.id : drop.id, stage, null, SECRET);
+    const [cand] = await db
+      .insert(dedupeCandidates)
+      .values({ companyA: keep.id, companyB: drop.id, rule: "domain_city_mismatch" })
+      .returning();
+    await mergeCandidate(db, cand?.id as string, SECRET);
+    expect(await stageOf(keep.id)).toBe(stage);
+    const hashes = (await db.select().from(suppressions)).map((s) => s.valueHash);
+    for (const value of ["a@fica.test", "b@sai.test"]) {
+      expect(hashes.includes(await hashSuppressionKey({ kind: "email", value }, SECRET))).toBe(stage === "opted_out");
+    }
   });
 
   it("still blocks the address after the lead was deleted", async () => {
