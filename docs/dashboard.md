@@ -28,12 +28,12 @@ Stack decision: [ADR-0001](decisions/0001-server-rendered-dashboard.md) (server-
 | Leads list filters | Niche, city, platform, has website | M2 ✅ |
 | **Jobs** | Queue runs: pending, failed, retried, dead-lettered, with a retry button | M2 ✅ |
 | **Settings (read-only)** | Effective config (models, weights, caps, thresholds) with secrets shown as set or missing, never as values | M2 ✅ |
-| Lead page: Scores | Fit and ability-to-pay scores, rule points, the LLM adjustment and its justification, tier | M3 |
-| Leads list | Tier filter, sort by priority | M3 |
-| **Approval queue** | One draft at a time with lead context. `A` approve, `E` edit, `R` reject with reason, `G` regenerate with note, `J`/`K` next/previous | M3 |
-| **Outbox** | Sent emails, status (sent, bounced, opted out), daily send count against the 20/day limit | M3 |
-| **Usage and costs** | LLM tokens and cost per call, campaign, and day, plus budget caps and how much is left | M3 |
-| **Today** (home) | New A-tier leads, drafts waiting, replies, today's calls. Same data as the 8:00 digest | M3 (extended in M4) |
+| Lead page: Scores | Fit and ability-to-pay scores, rule points, the LLM adjustment and its justification, tier | M3 ✅ |
+| Leads list | Tier filter, sort by priority | M3 ✅ |
+| **Approval queue** | One draft at a time with lead context. `A` approve, `E` edit, `R` reject with reason, `G` regenerate with note, `J`/`K` next/previous | M3 ✅ |
+| **Outbox** | Approved emails with status and daily count against the limit; DMs and LinkedIn notes to copy and send by hand; mark replied, bounced or opted out | M3 ✅ |
+| **Usage and costs** | LLM tokens and cost per call, campaign, and day, plus budget caps and how much is left | M3 ✅ |
+| **Today** (home) | New A-tier leads, drafts waiting, replies, today's calls. Same data as the 8:00 digest | M3 ✅ (calls in M4, digest in M5) |
 | **Conversations** | WhatsApp inbox: transcript, bot active or paused, handoff reason, take over or resume the bot, 24h window countdown | M4 |
 | Lead page: Qualification | Budget, timeline, decision maker, pain, interest, booked call | M4 |
 | **Calls** | Upcoming and past calls, reschedule link, outcome (proposal, won, lost) | M4 |
@@ -42,7 +42,7 @@ Stack decision: [ADR-0001](decisions/0001-server-rendered-dashboard.md) (server-
 | Lead page: Follow-ups | Sequence state, next send date, stop reason | M5 |
 | **Metrics** | Reply rate by niche, channel and variant; cost per qualified lead; calls per week; funnel by stage | M5 |
 | **Public demo** | Read-only, fake data, separate deployment ([ADR-0003](decisions/0003-demo-separate-deployment.md)) | M5 |
-| **Assistant** | Chat panel that answers from the data and proposes actions you confirm. Steps in [assistant.md](assistant.md) | M3 → M5 |
+| **Assistant** | Chat panel that answers from the data and proposes actions you confirm. Steps in [assistant.md](assistant.md) | M3 ✅ (read-only) → M5 |
 | **Gamification** | Placeholder, see below | M6 |
 
 ## Navigation

@@ -21,6 +21,7 @@ const goodHtml: HtmlChecks = {
   internalLinks: [],
   phoneDigits: [],
   instagramHandles: [],
+  emails: [],
 };
 const base: AuditFacts = {
   status: "ok",

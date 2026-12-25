@@ -44,7 +44,7 @@ export function JobsPage(p: {
               <th scope="col">Attempts</th>
               <th scope="col">Target</th>
               <th scope="col">Next run / finished</th>
-              <th scope="col">Last error</th>
+              <th scope="col">Last error or reason for waiting</th>
               <th scope="col">
                 <span class="sr-only">Actions</span>
               </th>
@@ -87,7 +87,8 @@ export function JobsPage(p: {
 }
 
 function Target(p: { payload: Record<string, unknown> }) {
-  if (typeof p.payload.companyId === "string") return <a href={`/leads/${p.payload.companyId}?tab=audit`}>lead</a>;
+  if (typeof p.payload.messageId === "string") return <a href="/outbox">email</a>;
+  if (typeof p.payload.companyId === "string") return <a href={`/leads/${p.payload.companyId}`}>lead</a>;
   if (typeof p.payload.queryId === "string") return <span>discovery page</span>;
   return <span class="muted">—</span>;
 }

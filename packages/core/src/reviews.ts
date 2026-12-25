@@ -3,7 +3,7 @@ import { normalizeText } from "./normalize.ts";
 /**
  * Deterministic pain-phrase detection in Google review text. Only the counts
  * are stored; review text and reviewer names are not (Places terms + LGPD).
- * The Haiku summary comes in M3.
+ * The optional Haiku summary is in apps/server/src/services/scoring.ts and expires with the Places data.
  */
 export const PAIN_PATTERNS = {
   slow_reply: [

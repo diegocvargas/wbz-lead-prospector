@@ -10,6 +10,7 @@ import {
   type Tx,
 } from "@wbz/db";
 import { and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { logAction } from "./audit-log.ts";
 import { BudgetExhaustedError, placesTextSearch } from "./google.ts";
 import { runImport } from "./import.ts";
 import { dispatch, enqueue } from "./jobs.ts";
@@ -343,5 +344,35 @@ export async function updateCampaignCap(rt: Runtime, campaignId: string, cap: nu
   });
   if (ids === null) return false;
   await dispatch(rt.queue, ids, { urgent: true });
+  return true;
+}
+
+/** Change the Claude budget. Raising it wakes the drafts that were waiting for it. */
+export async function updateCampaignLlmBudget(rt: Runtime, campaignId: string, usd: number): Promise<boolean> {
+  const ids = await rt.db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(campaigns)
+      .set({ llmBudgetUsd: usd })
+      .where(eq(campaigns.id, campaignId))
+      .returning({ used: campaigns.llmCostUsd });
+    if (!row) return null;
+    await logAction(tx, "campaign.cap", { type: "campaign", id: campaignId }, { llmBudgetUsd: usd });
+    if (row.used >= usd) return [];
+    return (
+      await tx
+        .update(jobs)
+        .set({ runAfter: rt.now() })
+        .where(
+          and(
+            eq(jobs.kind, "draft_outreach"),
+            eq(jobs.status, "pending"),
+            sql`${jobs.payload}->>'campaignId' = ${campaignId}`,
+          ),
+        )
+        .returning({ id: jobs.id })
+    ).map((j) => j.id);
+  });
+  if (ids === null) return false;
+  await dispatch(rt.queue, ids);
   return true;
 }

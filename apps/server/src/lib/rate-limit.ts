@@ -24,3 +24,19 @@ export class TokenBucket {
     }
   }
 }
+
+/** At most `max` hits per key in each window. In memory, so per process or isolate. */
+export function windowLimiter(max: number, windowMs: number): (key: string, now?: number) => boolean {
+  let start = 0;
+  const hits = new Map<string, number>();
+  return (key, now = Date.now()) => {
+    // One shared window for every key, which also keeps the map from growing for ever.
+    if (now - start >= windowMs) {
+      start = now;
+      hits.clear();
+    }
+    const n = (hits.get(key) ?? 0) + 1;
+    hits.set(key, n);
+    return n <= max;
+  };
+}

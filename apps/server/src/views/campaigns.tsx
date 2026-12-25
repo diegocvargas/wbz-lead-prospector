@@ -1,6 +1,6 @@
 import type { campaigns, discoveryQueries } from "@wbz/db";
-import { type FlashMessage, fmtDate, fmtNumber, Layout } from "./layout.tsx";
-import { Badge, EmptyState, PageHeader } from "./ui.tsx";
+import { type FlashMessage, fmtDate, fmtUsd, Layout } from "./layout.tsx";
+import { Badge, EmptyState, Meter, PageHeader } from "./ui.tsx";
 
 type Campaign = typeof campaigns.$inferSelect;
 
@@ -37,7 +37,8 @@ export function CampaignsPage(p: {
               <th scope="col">Leads</th>
               <th scope="col">Audited</th>
               <th scope="col">Places requests</th>
-              <th scope="col">Est. cost</th>
+              <th scope="col">Est. Places cost</th>
+              <th scope="col">Claude cost</th>
             </tr>
           </thead>
           <tbody>
@@ -54,9 +55,12 @@ export function CampaignsPage(p: {
                 <td>{leads}</td>
                 <td>{audited}</td>
                 <td>
-                  <Meter used={c.placesRequestsUsed} cap={c.placesRequestCap} />
+                  <Meter used={c.placesRequestsUsed} cap={c.placesRequestCap} label="Places requests used" />
                 </td>
-                <td>US$ {fmtNumber(c.estCostUsd, 2)}</td>
+                <td>{fmtUsd(c.estCostUsd)}</td>
+                <td>
+                  {fmtUsd(c.llmCostUsd)} / {fmtUsd(c.llmBudgetUsd)}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -71,16 +75,6 @@ function DiscoveryOff() {
     <p class="flash error" role="alert">
       GOOGLE_API_KEY is not set, so discovery and PageSpeed are off. Campaigns can be created but not run. See README.
     </p>
-  );
-}
-
-/** Used vs cap as a bar (inline SVG would need a style attr; a <meter> is native and accessible). */
-function Meter(p: { used: number; cap: number }) {
-  return (
-    <span class="meter">
-      <meter min={0} max={p.cap} value={p.used} high={p.cap * 0.8} optimum={0} aria-label="Places requests used" />{" "}
-      {p.used} / {p.cap}
-    </span>
   );
 }
 
@@ -186,6 +180,12 @@ export function CampaignPage(p: {
           Stopped: the Places request cap was reached. Raise it below to continue.
         </p>
       )}
+      {c.llmCostUsd >= c.llmBudgetUsd && (
+        <p class="flash error" role="alert">
+          The Claude budget of this campaign is used up: its leads are scored by rules only and new drafts wait. Raise
+          it below to continue.
+        </p>
+      )}
       {pending > 0 && (
         <p class="muted">
           {pending} page(s) of results still queued. Each city is searched in pages of 20 results (up to {p.maxPages});
@@ -244,10 +244,10 @@ export function CampaignPage(p: {
           <dl>
             <dt>Places requests</dt>
             <dd>
-              <Meter used={c.placesRequestsUsed} cap={c.placesRequestCap} />
+              <Meter used={c.placesRequestsUsed} cap={c.placesRequestCap} label="Places requests used" />
             </dd>
             <dt>Est. cost</dt>
-            <dd>US$ {fmtNumber(c.estCostUsd, 2)} (list price)</dd>
+            <dd>{fmtUsd(c.estCostUsd)} (list price)</dd>
           </dl>
           <form method="post" action={`/campaigns/${c.id}/cap`}>
             <label>
@@ -263,6 +263,23 @@ export function CampaignPage(p: {
             <p>
               <button type="submit" class="secondary">
                 Save cap
+              </button>
+            </p>
+          </form>
+          <dl>
+            <dt>Claude (scores, drafts)</dt>
+            <dd>
+              <Meter used={c.llmCostUsd} cap={c.llmBudgetUsd} label="Claude budget used" format={fmtUsd} />
+            </dd>
+          </dl>
+          <form method="post" action={`/campaigns/${c.id}/llm-budget`}>
+            <label>
+              Claude budget (US$)
+              <input type="number" name="llmBudgetUsd" min={0} max={500} step="0.5" value={String(c.llmBudgetUsd)} />
+            </label>
+            <p>
+              <button type="submit" class="secondary">
+                Save budget
               </button>
             </p>
           </form>

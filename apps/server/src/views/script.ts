@@ -25,15 +25,44 @@ export const APP_JS = `(() => {
       if (e.defaultPrevented) return;
       if (f.dataset.sent) { e.preventDefault(); return; }
       f.dataset.sent = "1";
-      setTimeout(() => f.querySelectorAll("button").forEach((b) => (b.disabled = true)), 0);
+      setTimeout(() => f.querySelectorAll("button").forEach((b) => {
+        b.disabled = true;
+        if (b.dataset.busy) b.textContent = b.dataset.busy;
+      }), 0);
     }),
   );
 
-  // Shortcuts: "/" focuses search; "g" then c/l/i/d/j/o/s goes to a section. Never while typing.
-  const GO = { c: "/campaigns", l: "/leads", i: "/imports", d: "/dedupe", j: "/jobs", o: "/suppressions", s: "/settings" };
+  // Copy buttons: <button data-copy="id of a textarea" hidden>. Shown only here, because they need this script.
+  document.querySelectorAll("[data-copy]").forEach((b) => {
+    const from = document.getElementById(b.dataset.copy);
+    if (!from) return;
+    b.hidden = false;
+    b.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(from.value); } catch { from.select(); document.execCommand("copy"); }
+      const label = b.textContent;
+      b.textContent = "Copied";
+      setTimeout(() => (b.textContent = label), 1500);
+    });
+  });
+
+  // Page shortcuts: an element with data-key="x" reacts to x. Buttons and links are pressed,
+  // a text box gets the focus, a <summary> opens and focuses its first field.
+  const press = (el) => {
+    if (typing(el)) return el.focus();
+    if (el.tagName !== "SUMMARY") return el.click();
+    el.parentElement.open = true;
+    const field = el.parentElement.querySelector("input:not([type=hidden]):not([type=checkbox]), textarea");
+    if (field) field.focus();
+  };
+
+  // Shortcuts: "/" focuses search; "g" then a letter goes to a section, except on pages that use G themselves. Never while typing.
+  const GO = { t: "/", a: "/approvals", b: "/outbox", u: "/usage", c: "/campaigns", l: "/leads", i: "/imports", d: "/dedupe", j: "/jobs", o: "/suppressions", s: "/settings" };
   let pendingG = 0;
   document.addEventListener("keydown", (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || typing(document.activeElement)) return;
+    if (e.key === "Escape" && typing(document.activeElement)) return document.activeElement.blur();
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || typing(document.activeElement)) return;
+    const own = /^[a-z]$/i.test(e.key) && document.querySelector('[data-key="' + e.key.toLowerCase() + '"]');
+    if (own) { e.preventDefault(); return press(own); }
     if (e.key === "/") {
       const q = document.querySelector('input[type="search"]');
       if (q) { e.preventDefault(); q.focus(); }

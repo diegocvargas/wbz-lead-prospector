@@ -18,7 +18,8 @@
     "db:seed": "pnpm --filter @wbz/server seed",
     "test:unit": "vitest run packages",
     "db:up": "docker compose up -d --wait postgres",
-    "db:migrate:test": "pnpm --filter @wbz/db migrate:test"
+    "db:migrate:test": "pnpm --filter @wbz/db migrate:test",
+    "eval:assistant": "pnpm --filter @wbz/server eval:assistant"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.15",

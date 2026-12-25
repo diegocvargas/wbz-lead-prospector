@@ -8,6 +8,9 @@ export function SettingsPage(p: {
   secrets: [name: string, set: boolean, purpose: string][];
   environment: string;
   authMode: string;
+  outbound: boolean;
+  publicBaseUrl: string | null;
+  blockers: { drafting: string[]; sending: string[] };
 }) {
   return (
     <Layout title="Settings" active="/settings">
@@ -25,6 +28,14 @@ export function SettingsPage(p: {
             <dd>{p.environment}</dd>
             <dt>AUTH_MODE</dt>
             <dd>{p.authMode}</dd>
+            <dt>OUTBOUND_ENABLED</dt>
+            <dd>{p.outbound ? "true (emails can leave)" : "false (kill switch: no email leaves)"}</dd>
+            <dt>PUBLIC_BASE_URL</dt>
+            <dd>{p.publicBaseUrl ?? "not set"}</dd>
+            <dt>Drafting</dt>
+            <dd>{p.blockers.drafting.length ? `off: ${p.blockers.drafting.join("; ")}` : "on"}</dd>
+            <dt>Email sending</dt>
+            <dd>{p.blockers.sending.length ? `off: ${p.blockers.sending.join("; ")}` : "on"}</dd>
           </dl>
         </section>
         <section class="card">

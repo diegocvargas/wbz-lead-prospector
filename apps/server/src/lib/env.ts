@@ -16,10 +16,30 @@ const envSchema = z
     APP_CONFIG: z.string().optional(),
     /** One key restricted to Places API (New) + PageSpeed Insights. Without it, discovery and PageSpeed are off. */
     GOOGLE_API_KEY: z.string().min(20, "GOOGLE_API_KEY looks too short").optional(),
+    /** Without it, scores use rules only and drafting and the assistant are off. */
+    ANTHROPIC_API_KEY: z.string().min(20, "ANTHROPIC_API_KEY looks too short").optional(),
+    /** Kill switch: no email leaves unless this is exactly "true". Checked right before every send. */
+    OUTBOUND_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((v) => v === "true"),
+    /** smtps://user:password@host:465, or smtp://host:587 (STARTTLS required except on localhost). */
+    SMTP_URL: z
+      .string()
+      .refine((v) => /^smtps?:\/\/[^\s]+$/.test(v) && URL.canParse(v), "must be an smtp:// or smtps:// URL")
+      .optional(),
+    /** Public https origin of this app, for the opt-out link in emails. */
+    PUBLIC_BASE_URL: z
+      .url({ protocol: /^https?$/ })
+      .transform((v) => new URL(v).origin)
+      .optional(),
   })
   .superRefine((env, ctx) => {
     if (env.AUTH_MODE === "none" && env.ENVIRONMENT === "production") {
       ctx.addIssue({ code: "custom", message: "AUTH_MODE=none is not allowed in production" });
+    }
+    if (env.ENVIRONMENT === "production" && env.PUBLIC_BASE_URL?.startsWith("http://")) {
+      ctx.addIssue({ code: "custom", message: "PUBLIC_BASE_URL must be https in production" });
     }
     if (env.AUTH_MODE === "basic" && !(env.BASIC_AUTH_USER && env.BASIC_AUTH_PASSWORD)) {
       ctx.addIssue({ code: "custom", message: "AUTH_MODE=basic needs BASIC_AUTH_USER and BASIC_AUTH_PASSWORD" });

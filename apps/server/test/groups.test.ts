@@ -2,7 +2,7 @@ import { companies, dedupeCandidates, stageEvents } from "@wbz/db";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { getGroup, groupCandidate, mergeCandidate, ungroupLead } from "../src/services/leads.ts";
-import { useTestDb } from "./helpers.ts";
+import { SECRET, useTestDb } from "./helpers.ts";
 
 const db = useTestDb();
 
@@ -83,7 +83,7 @@ describe("lead groups (branches)", () => {
     await groupCandidate(db, await pair(drop.id, keep.id));
     await groupCandidate(db, await pair(drop.id, branch.id));
     expect(await groupOf(keep.id)).toBe(drop.id);
-    expect(await mergeCandidate(db, await pair(keep.id, drop.id))).toBe(keep.id);
+    expect(await mergeCandidate(db, await pair(keep.id, drop.id), SECRET)).toBe(keep.id);
     expect(await groupOf(keep.id)).toBeNull();
     expect(await groupOf(branch.id)).toBe(keep.id);
   });

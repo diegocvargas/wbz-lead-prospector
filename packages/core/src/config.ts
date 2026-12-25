@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { scoringConfigSchema } from "./scoring-config.ts";
+import { TIERS } from "./stages.ts";
 
 /**
  * Tunables that are not secrets. Everything has a sane default so the app
@@ -10,6 +12,99 @@ export const appConfigSchema = z.object({
       bulk: z.string().default("claude-haiku-5-5"),
       drafting: z.string().default("claude-sonnet-5-5"),
       agent: z.string().default("claude-sonnet-5-5"),
+      assistant: z.string().default("claude-sonnet-5-5"),
+    })
+    .prefault({}),
+  /** Who is prospecting and what is sold. Injected into prompts and emails, so another instance only changes config. */
+  brand: z
+    .object({
+      name: z.string().min(1).default("Webcraftz"),
+      operatorName: z.string().min(1).default("Diego Vargas"),
+      about: z.string().default("desenvolvedor de sites e automações, 13+ anos de experiência"),
+      websiteUrl: z.url({ protocol: /^https?$/ }).default("https://webcraftz.com.br"),
+      /** E.164, e.g. "+5554999990000". Drafting is off until this is set, because every draft carries a wa.me link. */
+      whatsappNumber: z
+        .string()
+        .regex(/^\+\d{10,15}$/)
+        .nullable()
+        .default(null),
+      /** Must be on the sending subdomain (SPF, DKIM, DMARC). Sending is off until this is set. */
+      senderEmail: z.email().nullable().default(null),
+      /** Where replies go; defaults to senderEmail. */
+      replyTo: z.email().nullable().default(null),
+      services: z
+        .array(z.string())
+        .default([
+          "Sites e landing pages (WordPress ou Next.js), redesign, velocidade e SEO",
+          "Lojas virtuais (WooCommerce, migração de plataforma, correções)",
+          "Automação com IA: atendimento no WhatsApp/Instagram, qualificação, agendamento e integrações",
+        ]),
+    })
+    .prefault({}),
+  llm: z
+    .object({
+      /** USD per million tokens. A model missing here cannot be called, so no call goes uncosted. */
+      prices: z
+        .record(
+          z.string(),
+          z.object({
+            input: z.number().nonnegative(),
+            output: z.number().nonnegative(),
+            cacheWrite: z.number().nonnegative(),
+            cacheRead: z.number().nonnegative(),
+          }),
+        )
+        .default({
+          "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
+          "claude-sonnet-5-5": { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
+          "claude-sonnet-5-6": { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
+        }),
+      /** All Claude calls of one São Paulo day. Checked before each call. */
+      dailyBudgetUsd: z.number().nonnegative().default(3),
+      /** The assistant's share of the daily budget. */
+      assistantDailyBudgetUsd: z.number().nonnegative().default(1),
+      /** Default Claude cap for a new campaign. */
+      defaultCampaignBudgetUsd: z.number().positive().default(5),
+      timeoutMs: z.number().int().positive().default(120_000),
+    })
+    .prefault({}),
+  scoring: scoringConfigSchema.prefault({}),
+  outreach: z
+    .object({
+      /** Leads in these tiers get drafts right after scoring. Others only on request. */
+      autoDraftTiers: z.array(z.enum(TIERS)).default(["A", "B"]),
+      offers: z
+        .array(z.string())
+        .default([
+          "um vídeo de 2 minutos mostrando os 3 ajustes que mais trariam contatos",
+          "um esboço de como a página inicial ficaria no celular",
+          "uma lista curta com 3 correções, sem compromisso",
+        ]),
+      emailMaxWords: z.number().int().positive().default(120),
+      subjectMaxWords: z.number().int().positive().default(6),
+      dmMaxWords: z.number().int().positive().default(60),
+      linkedinMaxChars: z.number().int().positive().max(300).default(300),
+      /** Recent reject reasons and regeneration notes shown to the model. */
+      feedbackExamples: z.number().int().min(0).max(20).default(5),
+    })
+    .prefault({}),
+  email: z
+    .object({
+      /** Hard cap per São Paulo day, re-checked at send time. */
+      dailyCap: z.number().int().min(0).max(50).default(20),
+      /** Emails leave only inside this window (São Paulo time). */
+      startHour: z.number().int().min(0).max(23).default(9),
+      endHour: z.number().int().min(1).max(24).default(18),
+      weekdaysOnly: z.boolean().default(true),
+      /** Minimum gap between two emails. */
+      minGapMinutes: z.number().int().min(0).default(4),
+      timeoutMs: z.number().int().positive().default(30_000),
+    })
+    .prefault({}),
+  assistant: z
+    .object({
+      maxToolRounds: z.number().int().min(1).max(12).default(6),
+      retentionDays: z.number().int().positive().default(90),
     })
     .prefault({}),
   dedupe: z
@@ -99,6 +194,8 @@ export const appConfigSchema = z.object({
       reviewSignals: z.boolean().default(true),
       /** Only look up reviews for places with at least this many Google reviews (fewer rarely say anything useful). */
       reviewSignalsMinReviews: z.number().int().min(0).default(10),
+      /** Let Haiku summarize the reviews (kept for contentTtlDays, no names, no quotes). */
+      reviewSummary: z.boolean().default(true),
       languageCode: z.string().default("pt-BR"),
       regionCode: z.string().default("BR"),
     })

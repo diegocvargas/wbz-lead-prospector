@@ -1,13 +1,17 @@
 import {
+  CONTACTABLE_STAGES,
   hashSuppressionKey,
   normalizeCnpj,
   normalizeEmail,
   normalizePhone,
   type Platform,
   type Stage,
+  type Tier,
 } from "@wbz/core";
 import {
   apiCache,
+  assistantChats,
+  assistantMessages,
   audits,
   campaignCompanies,
   campaigns,
@@ -16,14 +20,19 @@ import {
   type Db,
   type DbOrTx,
   dedupeCandidates,
+  drafts,
   fieldSources,
   findings,
   importRows,
+  messages,
+  scores,
   stageEvents,
   suppressions,
 } from "@wbz/db";
 import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { sha256Hex } from "../lib/hash.ts";
+import { logAction } from "./audit-log.ts";
+import { optOutLead, stopOutreach } from "./suppression.ts";
 
 export interface LeadFilters {
   q?: string | undefined;
@@ -34,8 +43,11 @@ export interface LeadFilters {
   platform?: Platform | "none" | undefined;
   website?: "yes" | "no" | undefined;
   campaign?: string | undefined;
-  /** Keyset cursor: the last row of the previous page. */
-  cursor?: { t: Date; id: string } | undefined;
+  tier?: Tier | undefined;
+  /** Newest first, or best leads first. */
+  sort?: "added" | "priority" | undefined;
+  /** Keyset cursor: the last row of the previous page. `n` is epoch ms, or the priority when sorting by it. */
+  cursor?: { n: number; id: string } | undefined;
 }
 
 export const PAGE_SIZE = 50;
@@ -58,6 +70,7 @@ export async function listLeads(db: DbOrTx, f: LeadFilters) {
   if (f.niche) where.push(ilike(companies.niche, likeEscape(f.niche)));
   if (f.city) where.push(ilike(companies.city, likeEscape(f.city)));
   if (f.source) where.push(eq(companies.source, f.source));
+  if (f.tier) where.push(eq(companies.tier, f.tier));
   if (f.platform === "none") where.push(isNull(companies.platform));
   else if (f.platform) where.push(eq(companies.platform, f.platform));
   if (f.website === "yes") where.push(isNotNull(companies.websiteUrl));
@@ -69,10 +82,15 @@ export async function listLeads(db: DbOrTx, f: LeadFilters) {
   }
   const cond = where.length ? and(...where) : undefined;
   const page: SQL[] = [...where];
-  if (f.cursor) {
+  // Leads without a score sort last.
+  const priority = sql<number>`coalesce(${companies.priority}, -1)`;
+  if (f.cursor && f.sort === "priority") {
+    page.push(sql`(${priority} < ${f.cursor.n} or (${priority} = ${f.cursor.n} and ${companies.id} > ${f.cursor.id}))`);
+  } else if (f.cursor) {
     // Compare at millisecond precision, the same precision the cursor (a JS Date) carries.
+    const t = new Date(f.cursor.n).toISOString();
     page.push(
-      sql`(${msCreated} < ${f.cursor.t.toISOString()}::timestamptz or (${msCreated} = ${f.cursor.t.toISOString()}::timestamptz and ${companies.id} > ${f.cursor.id}))`,
+      sql`(${msCreated} < ${t}::timestamptz or (${msCreated} = ${t}::timestamptz and ${companies.id} > ${f.cursor.id}))`,
     );
   }
 
@@ -89,11 +107,13 @@ export async function listLeads(db: DbOrTx, f: LeadFilters) {
         source: companies.source,
         platform: companies.platform,
         groupId: companies.groupId,
+        tier: companies.tier,
+        priority: companies.priority,
         createdAt: companies.createdAt,
       })
       .from(companies)
       .where(page.length ? and(...page) : undefined)
-      .orderBy(sql`${msCreated} desc`, asc(companies.id))
+      .orderBy(f.sort === "priority" ? sql`${priority} desc` : sql`${msCreated} desc`, asc(companies.id))
       .limit(PAGE_SIZE + 1),
     db.select({ n: count() }).from(companies).where(cond),
   ]);
@@ -128,7 +148,7 @@ export async function getLead(db: DbOrTx, id: string) {
   return { company, contacts: people, sources, events, importRows: rows, campaigns: leadCampaigns };
 }
 
-export async function changeStage(db: Db, id: string, to: Stage, note: string | null) {
+export async function changeStage(db: Db, id: string, to: Stage, note: string | null, secret: string) {
   return db.transaction(async (tx) => {
     const [current] = await tx
       .select({ stage: companies.stage })
@@ -137,8 +157,15 @@ export async function changeStage(db: Db, id: string, to: Stage, note: string | 
       .for("update");
     if (!current) return false;
     if (current.stage === to) return true;
+    // Opt-outs are permanent, and moving a lead there by hand is a real opt-out.
+    if (current.stage === "opted_out") return "opted_out" as const;
+    if (to === "opted_out") {
+      await optOutLead(tx, id, { secret, reason: note || "marked as opted out", actor: "user" });
+      return true;
+    }
+    if (!CONTACTABLE_STAGES.includes(to)) await stopOutreach(tx, [id], `the lead moved to "${to}"`);
     await tx.update(companies).set({ stage: to }).where(eq(companies.id, id));
-    await tx.insert(stageEvents).values({ companyId: id, fromStage: current.stage, toStage: to, actor: "diego", note });
+    await tx.insert(stageEvents).values({ companyId: id, fromStage: current.stage, toStage: to, actor: "user", note });
     return true;
   });
 }
@@ -147,11 +174,23 @@ export async function changeStage(db: Db, id: string, to: Stage, note: string | 
 export async function exportLead(db: DbOrTx, id: string) {
   const lead = await getLead(db, id);
   if (!lead) return null;
-  const [auditRows, findingRows] = await Promise.all([
+  const [auditRows, findingRows, scoreRows, draftRows, messageRows] = await Promise.all([
     db.select().from(audits).where(eq(audits.companyId, id)).orderBy(desc(audits.finishedAt)),
     db.select().from(findings).where(eq(findings.companyId, id)),
+    db.select().from(scores).where(eq(scores.companyId, id)).orderBy(desc(scores.createdAt)),
+    db.select().from(drafts).where(eq(drafts.companyId, id)).orderBy(desc(drafts.createdAt)),
+    db.select().from(messages).where(eq(messages.companyId, id)).orderBy(desc(messages.createdAt)),
   ]);
-  return { exportedAt: new Date().toISOString(), ...lead, audits: auditRows, findings: findingRows };
+  await logAction(db, "lead.export", { type: "lead", id });
+  return {
+    exportedAt: new Date().toISOString(),
+    ...lead,
+    audits: auditRows,
+    findings: findingRows,
+    scores: scoreRows,
+    drafts: draftRows,
+    messages: messageRows,
+  };
 }
 
 /**
@@ -201,7 +240,23 @@ export async function deleteLead(db: Db, id: string, opts: { suppress: boolean; 
         ),
       );
     }
+    // Stored assistant chats that used this lead's data, or name it.
+    const chats = await tx
+      .selectDistinct({ id: assistantMessages.chatId })
+      .from(assistantMessages)
+      .where(
+        or(sql`${assistantMessages.leadIds} ? ${id}`, ilike(assistantMessages.text, `%${likeEscape(company.name)}%`)),
+      );
+    if (chats.length) {
+      await tx.delete(assistantChats).where(
+        inArray(
+          assistantChats.id,
+          chats.map((c) => c.id),
+        ),
+      );
+    }
     await tx.delete(companies).where(eq(companies.id, id));
+    await logAction(tx, "lead.delete", { type: "lead", id }, { suppressed: opts.suppress });
     return true;
   });
 }
@@ -248,7 +303,7 @@ export async function addSuppression(
       ? (await tx.select({ id: contacts.companyId }).from(contacts).where(eq(contactColumn, value))).map((r) => r.id)
       : [];
     const hits = await tx
-      .select({ id: companies.id, stage: companies.stage })
+      .select({ id: companies.id })
       .from(companies)
       .where(
         and(
@@ -257,17 +312,13 @@ export async function addSuppression(
         ),
       )
       .for("update");
+    // The whole group goes with it (ADR-0006), and anything drafted or queued stops.
+    let optedOut = 0;
     for (const hit of hits) {
-      await tx.update(companies).set({ stage: "opted_out" }).where(eq(companies.id, hit.id));
-      await tx.insert(stageEvents).values({
-        companyId: hit.id,
-        fromStage: hit.stage,
-        toStage: "opted_out",
-        actor: "diego",
-        note: `suppression added: ${input.reason}`,
-      });
+      optedOut += await optOutLead(tx, hit.id, { secret, reason: `suppression added: ${input.reason}`, actor: "user" });
     }
-    return { ok: true as const, optedOut: hits.length };
+    await logAction(tx, "suppression.add", { type: "suppression", id: null }, { kind: input.kind, optedOut });
+    return { ok: true as const, optedOut };
   });
 }
 
@@ -316,7 +367,7 @@ const FILLABLE = [
  * empty ones are filled from B, and B's contacts, provenance, timeline and
  * import rows move to A. B is then deleted.
  */
-export async function mergeCandidate(db: Db, candidateId: string) {
+export async function mergeCandidate(db: Db, candidateId: string, secret: string) {
   return db.transaction(async (tx) => {
     const [cand] = await tx
       .select()
@@ -334,6 +385,14 @@ export async function mergeCandidate(db: Db, candidateId: string) {
     const keep = rows.find((r) => r.id === keepId);
     const drop = rows.find((r) => r.id === dropId);
     if (!keep || !drop) return null;
+
+    // The two can hold different contact details, so an opt-out of one goes to both before the data is joined.
+    const optedOut = keep.stage === "opted_out" || drop.stage === "opted_out";
+    if (optedOut) {
+      for (const id of [keepId, dropId]) {
+        await optOutLead(tx, id, { secret, reason: "a merged duplicate had opted out", actor: "user" });
+      }
+    }
 
     const fill: Partial<Record<(typeof FILLABLE)[number], string>> = {};
     for (const key of FILLABLE) {
@@ -359,6 +418,9 @@ export async function mergeCandidate(db: Db, candidateId: string) {
     await tx.update(fieldSources).set({ companyId: keepId }).where(eq(fieldSources.companyId, dropId));
     await tx.update(stageEvents).set({ companyId: keepId }).where(eq(stageEvents.companyId, dropId));
     await tx.update(importRows).set({ companyId: keepId }).where(eq(importRows.companyId, dropId));
+    // Its scores go with it, but what was written or sent to it is history the kept lead needs.
+    await tx.update(drafts).set({ companyId: keepId }).where(eq(drafts.companyId, dropId));
+    await tx.update(messages).set({ companyId: keepId }).where(eq(messages.companyId, dropId));
     // Branches of the dropped lead now belong to the kept one (and the kept one cannot point at itself).
     await tx
       .update(companies)
@@ -380,11 +442,23 @@ export async function mergeCandidate(db: Db, candidateId: string) {
 
     await tx.insert(stageEvents).values({
       companyId: keepId,
-      fromStage: keep.stage,
-      toStage: keep.stage,
-      actor: "diego",
+      fromStage: optedOut ? "opted_out" : keep.stage,
+      toStage: optedOut ? "opted_out" : keep.stage,
+      actor: "user",
       note: `merged duplicate "${drop.name}" (${cand.rule})`,
     });
+    // A reply (or any later stage) on the dropped lead carries over, so nobody writes a first message again.
+    if (!optedOut && !CONTACTABLE_STAGES.includes(drop.stage) && CONTACTABLE_STAGES.includes(keep.stage)) {
+      await stopOutreach(tx, [keepId], `a merged duplicate was already "${drop.stage}"`);
+      await tx.update(companies).set({ stage: drop.stage }).where(eq(companies.id, keepId));
+      await tx.insert(stageEvents).values({
+        companyId: keepId,
+        fromStage: keep.stage,
+        toStage: drop.stage,
+        actor: "user",
+        note: `stage of the merged duplicate "${drop.name}"`,
+      });
+    }
     return keepId;
   });
 }
@@ -429,7 +503,7 @@ export async function groupCandidate(db: Db, candidateId: string) {
       companyId: b.id,
       fromStage: b.stage,
       toStage: b.stage,
-      actor: "diego",
+      actor: "user",
       note: `linked as a branch of "${head.name}"`,
     });
     return headId;
@@ -453,7 +527,7 @@ export async function ungroupLead(db: Db, id: string) {
         companyId: id,
         fromStage: c.stage,
         toStage: c.stage,
-        actor: "diego",
+        actor: "user",
         note: c.groupId ? "removed from its group" : `group dissolved (${freed.length} branch(es) unlinked)`,
       });
     }

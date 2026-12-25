@@ -1,4 +1,4 @@
-import { audits, companies, fieldSources } from "@wbz/db";
+import { assistantChats, audits, companies, fieldSources } from "@wbz/db";
 import { and, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { pruneCache } from "./google.ts";
 import type { Runtime } from "./runtime.ts";
@@ -17,7 +17,8 @@ const PRUNABLE: Record<string, (keyof typeof companies.$inferInsert)[]> = {
  * Daily job: data retention.
  * 1. Expired API cache rows.
  * 2. Audit raw parts (HTML excerpt) older than audit.rawRetentionDays.
- * 3. Google Places values past their TTL, unless another source (the site
+ * 3. Review summaries past the Places TTL, and old assistant chats.
+ * 4. Google Places values past their TTL, unless another source (the site
  *    itself, CNPJ, a manual import) also backs the same field.
  */
 export async function runPrune(rt: Runtime) {
@@ -29,6 +30,16 @@ export async function runPrune(rt: Runtime) {
     .update(audits)
     .set({ raw: null, rawPrunedAt: now })
     .where(and(lt(audits.finishedAt, rawBefore), isNull(audits.rawPrunedAt)));
+
+  // The review summary is Places content, so it goes after the same 30 days. The counts stay.
+  const placesBefore = new Date(now.getTime() - rt.settings.config.places.contentTtlDays * 86_400_000);
+  await rt.db
+    .update(audits)
+    .set({ reviewSignals: sql`${audits.reviewSignals} - 'summary'` })
+    .where(and(lt(audits.finishedAt, placesBefore), sql`${audits.reviewSignals} ? 'summary'`));
+
+  const chatsBefore = new Date(now.getTime() - rt.settings.config.assistant.retentionDays * 86_400_000);
+  await rt.db.delete(assistantChats).where(lt(assistantChats.updatedAt, chatsBefore));
 
   await rt.db.transaction(async (tx) => {
     const expired = await tx

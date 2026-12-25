@@ -204,10 +204,10 @@ describe("Places budget: search pages first", () => {
 });
 
 describe("website audit", () => {
-  it("stores raw results and Portuguese findings, and moves the lead to audited", async () => {
+  it("stores raw results and Portuguese findings, moves the lead to audited and scores it", async () => {
     const { calls } = await run();
     const [sorriso] = await db.select().from(companies).where(eq(companies.placeId, "ChIJtest0001"));
-    expect(sorriso).toMatchObject({ stage: "audited", platform: "wordpress", instagramHandle: "sorrisoteste" });
+    expect(sorriso).toMatchObject({ stage: "scored", platform: "wordpress", instagramHandle: "sorrisoteste" });
     const [audit] = await db
       .select()
       .from(audits)

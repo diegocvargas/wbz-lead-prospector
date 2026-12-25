@@ -188,7 +188,7 @@ describe("dedupe review", () => {
       { company: "Sorriso Odontologia", city: "Passo Fundo", email: "oi@sorriso.com.br", name: "Bruno Lima" },
     ]);
     const [cand] = await db.select().from(dedupeCandidates);
-    const keptId = await mergeCandidate(db, cand?.id as string);
+    const keptId = await mergeCandidate(db, cand?.id as string, SECRET);
     expect(keptId).toBe(cand?.companyA);
     const all = await db.select().from(companies);
     expect(all).toHaveLength(1);
@@ -200,7 +200,7 @@ describe("dedupe review", () => {
       .where(eq(stageEvents.companyId, keptId as string));
     expect(events.some((e) => e.note?.startsWith("merged duplicate"))).toBe(true);
     expect(await countRows(db, "dedupe_candidates")).toBe(0);
-    expect(await mergeCandidate(db, cand?.id as string)).toBeNull();
+    expect(await mergeCandidate(db, cand?.id as string, SECRET)).toBeNull();
   });
 });
 

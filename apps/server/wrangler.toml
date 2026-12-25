@@ -4,11 +4,21 @@ compatibility_date = "2026-10-01"
 compatibility_flags = ["nodejs_compat"]
 
 # Non-secret settings. Secrets go in with `wrangler secret put`:
-#   DATABASE_URL, SUPPRESSION_SECRET, CF_ACCESS_AUD, GOOGLE_API_KEY (and BASIC_AUTH_* if used)
+#   DATABASE_URL, SUPPRESSION_SECRET, CF_ACCESS_AUD, GOOGLE_API_KEY, ANTHROPIC_API_KEY, SMTP_URL (and BASIC_AUTH_* if used)
 [vars]
 ENVIRONMENT = "production"
 AUTH_MODE = "access"
 CF_ACCESS_TEAM_DOMAIN = "CHANGE-ME.cloudflareaccess.com"
+# Kill switch. No email leaves until this is "true". Set it back to "false" and deploy to stop at once.
+OUTBOUND_ENABLED = "false"
+# Origin used in the opt-out link of every email. Its path /o/* must bypass Cloudflare Access (README).
+# PUBLIC_BASE_URL = "https://prospector.example.com"
+
+# Prompts are bundled as text from /prompts.
+[[rules]]
+type = "Text"
+globs = ["**/*.md"]
+fallthrough = false
 
 # Optional: route the database through Hyperdrive instead of Neon's WebSocket pool.
 # [[hyperdrive]]

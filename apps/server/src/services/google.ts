@@ -13,6 +13,8 @@ import { apiCache, campaigns, type DbOrTx, discoveryQueries } from "@wbz/db";
 import { and, eq, gt, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { sha256Hex } from "../lib/hash.ts";
+import { logError } from "../lib/log.ts";
+import { asData, askStructured, LlmBudgetError } from "./llm.ts";
 import type { Runtime } from "./runtime.ts";
 
 type Provider = (typeof apiCache.provider.enumValues)[number];
@@ -159,15 +161,48 @@ export async function placesTextSearch(
   return { data, cached: false };
 }
 
+/** The summary is Places-derived content: it expires with the rest (prune.ts). */
+export type ReviewSignals = ReturnType<typeof countPainPhrases> & { summary?: string };
+
+const reviewSummarySchema = z.object({ summary: z.string().min(1).max(600) });
+
+/** Haiku's two-sentence summary. Optional: any failure just means no summary. */
+async function summarizeReviews(rt: Runtime, texts: string[], ids: { companyId: string; campaignId: string }) {
+  const { config, env } = rt.settings;
+  if (!config.places.reviewSummary || !env.ANTHROPIC_API_KEY || !texts.length) return null;
+  try {
+    const { value } = await askStructured(
+      rt,
+      { purpose: "review_summary", model: config.models.bulk, ...ids },
+      {
+        system: rt.prompts.reviewSummary,
+        user: asData("reviews", texts),
+        schema: reviewSummarySchema,
+        maxTokens: 2000,
+        effort: "low",
+      },
+    );
+    return value.summary;
+  } catch (err) {
+    if (!(err instanceof LlmBudgetError)) logError(err, { step: "review summary", company: ids.companyId });
+    return null;
+  }
+}
+
 /**
  * Pain-phrase counts over a place's (up to 5) Google reviews, via Place Details.
- * Review text is counted in memory and discarded; only the counts are cached
- * or stored. Reviewer names are never requested.
+ * Review text is read in memory and discarded; only the counts and a short
+ * summary are cached or stored. Reviewer names are never requested.
  */
-export async function placeReviewSignals(rt: Runtime, placeId: string, campaignId: string) {
+export async function placeReviewSignals(
+  rt: Runtime,
+  placeId: string,
+  campaignId: string,
+  companyId: string,
+): Promise<ReviewSignals> {
   const cfg = rt.settings.config.places;
   const hit = await cacheGet(rt.db, "places_details", placeId, rt.now());
-  if (hit) return hit as ReturnType<typeof countPainPhrases>;
+  if (hit) return hit as ReviewSignals;
   const key = requireKey(rt);
   const reserve = await discoveryReserve(rt.db, campaignId, cfg.maxPagesPerQuery);
   await chargePlacesRequest(rt.db, campaignId, cfg.placeDetailsCostUsd, reserve);
@@ -184,7 +219,9 @@ export async function placeReviewSignals(rt: Runtime, placeId: string, campaignI
     .parse(json)
     .reviews.map((r) => r.text?.text ?? "")
     .filter(Boolean);
-  const signals = countPainPhrases(texts);
+  const signals: ReviewSignals = countPainPhrases(texts);
+  const summary = await summarizeReviews(rt, texts, { companyId, campaignId });
+  if (summary) signals.summary = summary;
   await cachePut(rt.db, "places_details", placeId, signals, cfg.contentTtlDays, rt.now());
   return signals;
 }

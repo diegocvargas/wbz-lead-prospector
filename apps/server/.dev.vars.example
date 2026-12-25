@@ -5,3 +5,7 @@ ENVIRONMENT=development
 AUTH_MODE=basic
 BASIC_AUTH_USER=diego
 BASIC_AUTH_PASSWORD=change-me-long-password
+OUTBOUND_ENABLED=false
+# ANTHROPIC_API_KEY=
+# SMTP_URL=
+# PUBLIC_BASE_URL=http://localhost:8787

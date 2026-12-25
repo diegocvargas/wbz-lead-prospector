@@ -39,7 +39,14 @@ export const CREATING_SOURCES = LEAD_SOURCES.filter((s) => s !== "website_audit"
 export const CAMPAIGN_STATUSES = ["draft", "running", "done", "stopped_budget"] as const;
 export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
 
-export const JOB_KINDS = ["discover_query", "audit_lead", "prune_expired"] as const;
+export const JOB_KINDS = [
+  "discover_query",
+  "audit_lead",
+  "prune_expired",
+  "score_lead",
+  "draft_outreach",
+  "send_email",
+] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
 /** pending → running → succeeded | failed (will retry) → dead (gave up). */
@@ -74,3 +81,25 @@ export const ECOMMERCE_PLATFORMS: readonly Platform[] = [
   "tray",
   "loja_integrada",
 ];
+
+/** A: contact this week. B: nurture. C: skip. */
+export const TIERS = ["A", "B", "C"] as const;
+export type Tier = (typeof TIERS)[number];
+
+export const CHANNELS = ["email", "instagram_dm", "linkedin_note"] as const;
+export type Channel = (typeof CHANNELS)[number];
+
+/** `superseded`: its sibling variant was approved, or it was regenerated or cancelled by an opt-out. */
+export const DRAFT_STATUSES = ["pending", "approved", "rejected", "superseded"] as const;
+export type DraftStatus = (typeof DRAFT_STATUSES)[number];
+
+/**
+ * queued → sending → sent | bounced | failed. `blocked` = refused at send time
+ * (opt-out, lead already replied). `cancelled` = the operator took it back.
+ * `sending` is claimed before the SMTP call, so a crash never sends twice.
+ */
+export const MESSAGE_STATUSES = ["queued", "sending", "sent", "bounced", "failed", "blocked", "cancelled"] as const;
+export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
+
+/** Stages where a first-contact message still makes sense. */
+export const CONTACTABLE_STAGES: readonly Stage[] = ["discovered", "audited", "scored", "draft_ready", "contacted"];
