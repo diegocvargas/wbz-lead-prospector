@@ -9,6 +9,7 @@
     "deploy": "wrangler deploy",
     "seed": "tsx src/seed.ts",
     "eval:assistant": "tsx evals/run-assistant.ts",
+    "cnpj:import": "tsx src/cnpj-import.ts",
     "calendar:auth": "tsx src/calendar-auth.ts"
   },
   "dependencies": {

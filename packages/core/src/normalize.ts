@@ -58,7 +58,7 @@ const NON_COMPANY_HOSTS = [
   "taplink.cc",
 ];
 
-function hostOf(url: string): string | null {
+export function hostOf(url: string): string | null {
   const trimmed = url.trim();
   if (!trimmed) return null;
   const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^[^:/]+:\d/.test(trimmed);
@@ -131,20 +131,42 @@ export function normalizeEmail(input: string | null | undefined): string | null 
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
 }
 
-/** CNPJ as 14 digits when the check digits are valid, else null. */
+/**
+ * CNPJ without punctuation when the check digits are valid, else null. Since
+ * July 2026 the first 12 characters can be letters; a letter weighs its ASCII
+ * code minus 48, which for a digit is the digit itself.
+ */
 export function normalizeCnpj(input: string | null | undefined): string | null {
   if (!input) return null;
-  const digits = input.replace(/\D/g, "");
-  if (digits.length !== 14 || /^(\d)\1{13}$/.test(digits)) return null;
-  const calc = (base: string, weights: number[]) => {
-    const sum = weights.reduce((acc, w, i) => acc + Number(base[i]) * w, 0);
+  const cnpj = input.toUpperCase().replace(/[^0-9A-Z]/g, "");
+  if (!/^[0-9A-Z]{12}\d{2}$/.test(cnpj) || /^(.)\1{13}$/.test(cnpj)) return null;
+  const digit = (base: string) => {
+    let sum = 0;
+    let weight = 2;
+    for (let i = base.length - 1; i >= 0; i--) {
+      sum += (base.charCodeAt(i) - 48) * weight;
+      weight = weight === 9 ? 2 : weight + 1;
+    }
     const rest = sum % 11;
     return rest < 2 ? 0 : 11 - rest;
   };
-  const d1 = calc(digits.slice(0, 12), [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
-  const d2 = calc(digits.slice(0, 13), [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
-  return digits.endsWith(`${d1}${d2}`) ? digits : null;
+  const d1 = digit(cnpj.slice(0, 12));
+  const d2 = digit(cnpj.slice(0, 12) + d1);
+  return cnpj.endsWith(`${d1}${d2}`) ? cnpj : null;
 }
+
+/** The CNPJ printed on a page, when it shows exactly one valid number. */
+export function soleCnpjIn(text: string): string | null {
+  const found = new Set(
+    (text.match(/\b[0-9A-Z]{2}\.[0-9A-Z]{3}\.[0-9A-Z]{3}\/[0-9A-Z]{4}-?\d{2}\b/gi) ?? [])
+      .map(normalizeCnpj)
+      .filter((c) => c != null),
+  );
+  return found.size === 1 ? ([...found][0] ?? null) : null;
+}
+
+export const formatCnpj = (c: string) =>
+  `${c.slice(0, 2)}.${c.slice(2, 5)}.${c.slice(5, 8)}/${c.slice(8, 12)}-${c.slice(12)}`;
 
 export function normalizeState(input: string | null | undefined): string | null {
   const value = normalizeText(input).replace(/ /g, "").toUpperCase();

@@ -4,6 +4,7 @@ import { runCalendarRemove, runReminder } from "./calls.ts";
 import { runCrmOptOut, runCrmPush } from "./crm.ts";
 import { runDiscoveryQuery } from "./discovery.ts";
 import { runDraft } from "./drafts.ts";
+import { runInstagramLookup } from "./instagram.ts";
 import type { JobHandler } from "./jobs.ts";
 import { runNotify } from "./notify.ts";
 import { runSendEmail } from "./outbox.ts";
@@ -26,4 +27,5 @@ export const JOB_HANDLERS: Record<JobKind, JobHandler> = {
   wa_reminder: runReminder,
   calendar_remove: runCalendarRemove,
   notify: runNotify,
+  instagram_lookup: runInstagramLookup,
 };

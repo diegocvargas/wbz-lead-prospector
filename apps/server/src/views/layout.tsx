@@ -13,6 +13,7 @@ const NAV: { group: string; items: [href: string, label: string][] }[] = [
       ["/campaigns", "Campaigns"],
       ["/leads", "Leads"],
       ["/imports", "Import"],
+      ["/cnpj", "CNPJ data"],
       ["/dedupe", "Duplicates"],
     ],
   },

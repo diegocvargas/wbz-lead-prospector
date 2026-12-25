@@ -1,5 +1,6 @@
 import type { AppConfig } from "./config.ts";
 import type { HtmlChecks } from "./html-audit.ts";
+import { type InstagramFacts, instagramFindings } from "./instagram.ts";
 import { normalizeText } from "./normalize.ts";
 import type { PainCounts, PainKind } from "./reviews.ts";
 import { type AuditStatus, ECOMMERCE_PLATFORMS } from "./stages.ts";
@@ -39,6 +40,10 @@ export interface AuditFacts {
   brokenLinks: { checked: number; broken: string[] } | null;
   reviews: { reviewed: number; counts: PainCounts } | null;
   place: { rating: number | null; reviewCount: number | null } | null;
+  /** Null when the profile was not read. */
+  instagram?: InstagramFacts | null;
+  /** No source we read would have told us about a site, so "it has none" can't be claimed. */
+  siteUnknown?: boolean;
 }
 
 const n1 = (v: number, digits = 1) =>
@@ -83,12 +88,19 @@ export function buildFindings(f: AuditFacts, config: AppConfig, now = new Date()
     }
   }
 
+  if (f.instagram) out.push(...instagramFindings(f.instagram, f.status, config.instagram));
+
+  if (f.status === "no_website" && f.siteUnknown) {
+    add("site_not_found", "low", "website", "Não achamos um site da empresa nas fontes consultadas.");
+    return out;
+  }
   if (f.status === "no_website") {
     const rating =
       f.place?.rating != null && f.place.reviewCount
         ? ` (nota ${n1(f.place.rating)} com ${f.place.reviewCount} avaliações)`
         : "";
-    add("no_website", "high", "website", `Não tem site próprio: no Google aparece sem site${rating}.`, { ...f.place });
+    const text = f.place ? `Não tem site próprio: no Google aparece sem site${rating}.` : "Não tem site próprio.";
+    add("no_website", "high", "website", text, { ...f.place });
     return out;
   }
   if (f.status === "unreachable" || f.status === "blocked") {

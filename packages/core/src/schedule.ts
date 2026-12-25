@@ -13,6 +13,9 @@ export function startOfDaySP(now: Date): Date {
   return new Date(Math.floor(local / DAY_MS) * DAY_MS - OFFSET_MS);
 }
 
+/** "2026-12-25" of the São Paulo day. Its midnight is 03:00 UTC of the same date. */
+export const dayKeySP = (at: Date) => startOfDaySP(at).toISOString().slice(0, 10);
+
 export const nextDaySP = (now: Date) => new Date(startOfDaySP(now).getTime() + DAY_MS);
 
 export interface SendState {

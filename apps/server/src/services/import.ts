@@ -21,7 +21,7 @@ import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import { sha256Hex } from "../lib/hash.ts";
 import { onSuppressionList } from "./suppression.ts";
 
-export type ImportSource = "manual_csv" | "manual_paste" | "manual_form" | "google_places";
+export type ImportSource = "manual_csv" | "manual_paste" | "manual_form" | "google_places" | "cnpj";
 export type RowOutcome = "created" | "merged" | "review" | "suppressed" | "invalid";
 
 export interface ImportInput {

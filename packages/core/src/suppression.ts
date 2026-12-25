@@ -3,7 +3,7 @@ import type { SuppressionKind } from "./stages.ts";
 
 export interface SuppressionKey {
   kind: SuppressionKind;
-  /** Already-normalized value (E.164 phone, lowercase email, bare domain, 14-digit CNPJ). */
+  /** Already-normalized value (E.164 phone, lowercase email, bare domain, 14-character CNPJ). */
   value: string;
 }
 

@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Offer, Severity } from "./findings.ts";
 import { normalizeText } from "./normalize.ts";
 import type { ScoringConfig } from "./scoring-config.ts";
-import { ECOMMERCE_PLATFORMS, type Platform, TIERS, type Tier } from "./stages.ts";
+import { type CompanySize, ECOMMERCE_PLATFORMS, type Platform, TIERS, type Tier } from "./stages.ts";
 
 export interface ScoreFacts {
   niche: string | null;
@@ -18,6 +18,10 @@ export interface ScoreFacts {
   locations: number;
   domain: string | null;
   email: string | null;
+  instagramFollowers?: number | null;
+  companySize?: CompanySize | null;
+  /** Whole years since the company opened. */
+  companyYears?: number | null;
 }
 
 export interface ScorePoint {
@@ -33,6 +37,12 @@ export interface RuleScores {
   breakdown: ScorePoint[];
   bestOffer: Offer;
 }
+
+export const SIZE_LABEL: Record<CompanySize, string> = {
+  micro: "Microempresa (up to R$ 360k a year)",
+  small: "Empresa de pequeno porte (up to R$ 4.8M a year)",
+  other: "Larger than EPP",
+};
 
 const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
 
@@ -53,7 +63,8 @@ export function scoreByRules(f: ScoreFacts, cfg: ScoringConfig): RuleScores {
     add("fit", x.code, x.text, pts);
     byOffer[x.offer] += Math.max(0, pts);
   }
-  if (f.hasInstagram && !f.hasSite) {
+  // With the profile read, "active and no site" is a finding of its own; this is the weaker version of it.
+  if (f.hasInstagram && !f.hasSite && !f.findings.some((x) => x.code === "instagram_active_no_site")) {
     add("fit", "instagram_without_site", "Has Instagram but no website", cfg.fit.instagramWithoutSite);
   }
   if (f.hasOnlineBooking && f.hasChatWidget) {
@@ -76,6 +87,14 @@ export function scoreByRules(f: ScoreFacts, cfg: ScoringConfig): RuleScores {
   band("review_count", (m) => `${m}+ Google reviews`, cfg.pay.reviewCount, f.reviewCount);
   band("rating", (m) => `Google rating ${m} or higher`, cfg.pay.rating, f.reviewCount ? f.rating : null);
   band("locations", (m) => `${m}+ locations`, cfg.pay.locations, f.locations);
+  band(
+    "instagram_followers",
+    (m) => `${m}+ Instagram followers`,
+    cfg.pay.instagramFollowers,
+    f.instagramFollowers ?? null,
+  );
+  band("company_years", (m) => `Open for ${m}+ years`, cfg.pay.companyYears, f.companyYears ?? null);
+  if (f.companySize) add("pay", "company_size", SIZE_LABEL[f.companySize], cfg.pay.companySize[f.companySize]);
   if (f.platform && ECOMMERCE_PLATFORMS.includes(f.platform) && f.platform !== "woocommerce") {
     add("pay", "paid_store", "Pays for a store platform", cfg.pay.paidStorePlatform);
   }

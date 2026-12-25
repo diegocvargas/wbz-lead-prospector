@@ -17,6 +17,7 @@ const TITLE: Record<NotifyEvent, string> = {
   handoff: "🙋 Precisa de você",
   waiting_message: "💬 Mensagem esperando sua resposta",
   problem: "⚠️ Algo falhou",
+  daily_digest: "☀️ Resumo do dia",
 };
 
 export interface Notice {

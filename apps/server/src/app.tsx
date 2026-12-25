@@ -28,6 +28,7 @@ import { insightRoutes } from "./routes/insights.tsx";
 import { optOutRoutes } from "./routes/opt-out.tsx";
 import { outreachRoutes } from "./routes/outreach.tsx";
 import { type AppEnv, type AppIo, definedOnly, idParam, nonEmpty, type ResolveDeps } from "./routes/shared.ts";
+import { sourceRoutes } from "./routes/sources.tsx";
 import { webhookRoutes } from "./routes/webhooks.ts";
 import { latestAudit } from "./services/audit.ts";
 import { bookingBlockers } from "./services/calendar.ts";
@@ -43,6 +44,7 @@ import {
 } from "./services/discovery.ts";
 import { draftingBlockers, leadDrafts } from "./services/drafts.ts";
 import { ImportTooLargeError, runImport } from "./services/import.ts";
+import { getProfile, instagramEnabled } from "./services/instagram.ts";
 import { enqueue, listJobs, retryJob } from "./services/jobs.ts";
 import {
   addSuppression,
@@ -92,6 +94,8 @@ const LEAD_DONE: Record<string, string> = {
   score: "Scoring queued. Refresh in a minute.",
   drafts: "Drafts are being written. Refresh in a minute.",
   crm: "On its way to the CRM. Refresh in a minute.",
+  instagram: "Reading the Instagram profile. Refresh in a minute.",
+  handle: "Instagram handle saved.",
 };
 
 export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
@@ -188,6 +192,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
   outreachRoutes(app);
   crmRoutes(app);
   inboundRoutes(app);
+  sourceRoutes(app);
 
   // ---- Leads ---------------------------------------------------------------
 
@@ -270,7 +275,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
     const lead = await getLead(c.var.db, id);
     if (!lead) return c.notFound();
     const tab = z.enum(LEAD_TABS).catch("overview").parse(c.req.query("tab"));
-    const [score, drafts, sent, audit, pendingAudit, group, links, threads, [qualification], leadCalls] =
+    const [score, drafts, sent, audit, pendingAudit, group, links, threads, [qualification], leadCalls, profile] =
       await Promise.all([
         latestScore(c.var.db, id),
         leadDrafts(c.var.db, id),
@@ -282,6 +287,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
         leadConversations(c.var.db, id),
         c.var.db.select().from(qualifications).where(eq(qualifications.companyId, id)),
         c.var.db.select().from(calls).where(eq(calls.companyId, id)).orderBy(desc(calls.startsAt)),
+        getProfile(c.var.db, id),
       ]);
     const text = LEAD_DONE[c.req.query("added") ?? ""];
     return c.html(
@@ -298,6 +304,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
         conversations={threads}
         qualification={qualification ?? null}
         calls={leadCalls}
+        instagram={{ profile, enabled: instagramEnabled(c.var.rt) }}
         draftingBlockers={draftingBlockers(c.var.rt)}
         assistantEnabled={Boolean(env.ANTHROPIC_API_KEY)}
         crm={{ links, enabled: crmEnabled(c.var.rt), baseUrl: env.CRM_BASE_URL ?? null }}
@@ -716,6 +723,8 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
           Boolean(env.ANTHROPIC_API_KEY),
           "Claude: score adjustment, drafts, assistant, WhatsApp agent",
         ],
+        ["INSTAGRAM_ACCESS_TOKEN", Boolean(env.INSTAGRAM_ACCESS_TOKEN), "Reads public business profiles"],
+        ["IMAP_URL", Boolean(env.IMAP_URL), "Reads replies and bounces from the sending mailbox"],
         ["SMTP_URL", Boolean(env.SMTP_URL), "Mailbox that sends the approved emails"],
         ["CRM_API_TOKEN", Boolean(env.CRM_API_TOKEN), "Sends leads to the CRM and reads its changes"],
         ["CRM_WEBHOOK_SECRET", Boolean(env.CRM_WEBHOOK_SECRET), "Checks the CRM's webhooks"],

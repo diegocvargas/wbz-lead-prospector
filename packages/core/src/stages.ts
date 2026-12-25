@@ -61,6 +61,7 @@ export const JOB_KINDS = [
   "wa_reminder",
   "calendar_remove",
   "notify",
+  "instagram_lookup",
 ] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
@@ -155,5 +156,16 @@ export const NOTIFY_EVENTS = [
   "handoff",
   "waiting_message",
   "problem",
+  "daily_digest",
 ] as const;
 export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
+
+/** `not_found` also covers personal and age-restricted accounts: Meta gives the same answer for all of them. */
+export const INSTAGRAM_STATUSES = ["ok", "not_found"] as const;
+
+export const CNPJ_RUN_STATUSES = ["pending", "running", "done", "failed"] as const;
+export type CnpjRunStatus = (typeof CNPJ_RUN_STATUSES)[number];
+
+/** Company size in the Receita Federal data ("porte"). */
+export const COMPANY_SIZES = ["micro", "small", "other"] as const;
+export type CompanySize = (typeof COMPANY_SIZES)[number];

@@ -5,6 +5,22 @@ const TOGETHER = [
   ["WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_ACCESS_TOKEN", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN"],
   ["GOOGLE_CALENDAR_CLIENT_ID", "GOOGLE_CALENDAR_CLIENT_SECRET", "GOOGLE_CALENDAR_REFRESH_TOKEN"],
   ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"],
+  ["INSTAGRAM_ACCESS_TOKEN", "INSTAGRAM_USER_ID"],
+] as const;
+
+const NOT_IN_DEMO = [
+  "GOOGLE_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "OUTBOUND_ENABLED",
+  "SMTP_URL",
+  "IMAP_URL",
+  "CRM_API_TOKEN",
+  "CRM_WEBHOOK_SECRET",
+  "WHATSAPP_ACCESS_TOKEN",
+  "GOOGLE_CALENDAR_REFRESH_TOKEN",
+  "CAL_API_KEY",
+  "TELEGRAM_BOT_TOKEN",
+  "INSTAGRAM_ACCESS_TOKEN",
 ] as const;
 
 const envSchema = z
@@ -12,7 +28,8 @@ const envSchema = z
     DATABASE_URL: z.string().min(1),
     /** Keys the suppression hashes. Rotating it orphans existing opt-outs, so treat it as permanent. */
     SUPPRESSION_SECRET: z.string().min(32, "SUPPRESSION_SECRET must be at least 32 characters"),
-    ENVIRONMENT: z.enum(["development", "test", "production"]).default("production"),
+    /** `demo`: public, read-only, fake data only, in a database of its own (ADR-0003). */
+    ENVIRONMENT: z.enum(["development", "test", "production", "demo"]).default("production"),
     AUTH_MODE: z.enum(["access", "basic", "none"]).default("access"),
     BASIC_AUTH_USER: z.string().optional(),
     BASIC_AUTH_PASSWORD: z.string().min(12, "BASIC_AUTH_PASSWORD must be at least 12 characters").optional(),
@@ -33,6 +50,11 @@ const envSchema = z
     SMTP_URL: z
       .string()
       .refine((v) => /^smtps?:\/\/[^\s]+$/.test(v) && URL.canParse(v), "must be an smtp:// or smtps:// URL")
+      .optional(),
+    /** Reads replies and bounces from the sending mailbox: imaps://user:password@host:993. */
+    IMAP_URL: z
+      .string()
+      .refine((v) => /^imaps:\/\/[^\s]+$/.test(v) && URL.canParse(v), "must be an imaps:// URL")
       .optional(),
     /** Public https origin of this app, for the opt-out link in emails. */
     PUBLIC_BASE_URL: z
@@ -71,6 +93,12 @@ const envSchema = z
       .string()
       .regex(/^-?\d+$/, "must be numeric")
       .optional(),
+    /** Instagram Graph API (Business Discovery). The user id is that of our own professional account. */
+    INSTAGRAM_ACCESS_TOKEN: z.string().min(20, "INSTAGRAM_ACCESS_TOKEN looks too short").optional(),
+    INSTAGRAM_USER_ID: z
+      .string()
+      .regex(/^\d{5,30}$/, "must be the numeric Instagram account id")
+      .optional(),
   })
   .superRefine((env, ctx) => {
     for (const group of TOGETHER) {
@@ -84,6 +112,12 @@ const envSchema = z
     }
     if (env.ENVIRONMENT === "production" && env.CRM_BASE_URL?.startsWith("http://")) {
       ctx.addIssue({ code: "custom", message: "CRM_BASE_URL must be https in production" });
+    }
+    if (env.ENVIRONMENT === "demo") {
+      // The demo is open to anyone, so it must have nothing to leak and nothing to spend.
+      const set = NOT_IN_DEMO.filter((k) => env[k]);
+      if (set.length) ctx.addIssue({ code: "custom", message: `The demo must run without ${set.join(", ")}` });
+      if (env.AUTH_MODE !== "none") ctx.addIssue({ code: "custom", message: "The demo needs AUTH_MODE=none" });
     }
     if (env.AUTH_MODE === "none" && env.ENVIRONMENT === "production") {
       ctx.addIssue({ code: "custom", message: "AUTH_MODE=none is not allowed in production" });

@@ -10,6 +10,7 @@ const EVENT_LABEL: Record<NotifyEvent, string> = {
   handoff: "handoffs",
   waiting_message: "messages waiting for you",
   problem: "problems",
+  daily_digest: "the daily digest",
 };
 
 /** Read-only. Secrets are shown only as set / missing, never as values. */

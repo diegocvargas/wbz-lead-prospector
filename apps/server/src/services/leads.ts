@@ -28,6 +28,7 @@ import {
   fieldSources,
   findings,
   importRows,
+  instagramProfiles,
   messages,
   qualifications,
   scores,
@@ -192,18 +193,29 @@ export async function addNote(db: Db, id: string, note: string): Promise<boolean
 export async function exportLead(db: DbOrTx, id: string) {
   const lead = await getLead(db, id);
   if (!lead) return null;
-  const [auditRows, findingRows, scoreRows, draftRows, messageRows, crmRows, threads, qualification, callRows] =
-    await Promise.all([
-      db.select().from(audits).where(eq(audits.companyId, id)).orderBy(desc(audits.finishedAt)),
-      db.select().from(findings).where(eq(findings.companyId, id)),
-      db.select().from(scores).where(eq(scores.companyId, id)).orderBy(desc(scores.createdAt)),
-      db.select().from(drafts).where(eq(drafts.companyId, id)).orderBy(desc(drafts.createdAt)),
-      db.select().from(messages).where(eq(messages.companyId, id)).orderBy(desc(messages.createdAt)),
-      db.select().from(crmLinks).where(eq(crmLinks.companyId, id)),
-      db.select().from(conversations).where(eq(conversations.companyId, id)),
-      db.select().from(qualifications).where(eq(qualifications.companyId, id)),
-      db.select().from(calls).where(eq(calls.companyId, id)).orderBy(desc(calls.startsAt)),
-    ]);
+  const [
+    auditRows,
+    findingRows,
+    scoreRows,
+    draftRows,
+    messageRows,
+    crmRows,
+    threads,
+    qualification,
+    callRows,
+    profile,
+  ] = await Promise.all([
+    db.select().from(audits).where(eq(audits.companyId, id)).orderBy(desc(audits.finishedAt)),
+    db.select().from(findings).where(eq(findings.companyId, id)),
+    db.select().from(scores).where(eq(scores.companyId, id)).orderBy(desc(scores.createdAt)),
+    db.select().from(drafts).where(eq(drafts.companyId, id)).orderBy(desc(drafts.createdAt)),
+    db.select().from(messages).where(eq(messages.companyId, id)).orderBy(desc(messages.createdAt)),
+    db.select().from(crmLinks).where(eq(crmLinks.companyId, id)),
+    db.select().from(conversations).where(eq(conversations.companyId, id)),
+    db.select().from(qualifications).where(eq(qualifications.companyId, id)),
+    db.select().from(calls).where(eq(calls.companyId, id)).orderBy(desc(calls.startsAt)),
+    db.select().from(instagramProfiles).where(eq(instagramProfiles.companyId, id)),
+  ]);
   const chat = threads.length
     ? await db
         .select()
@@ -229,6 +241,7 @@ export async function exportLead(db: DbOrTx, id: string) {
     conversations: threads.map((t) => ({ ...t, messages: chat.filter((m) => m.conversationId === t.id) })),
     qualification: qualification[0] ?? null,
     calls: callRows,
+    instagram: profile[0] ?? null,
   };
 }
 
@@ -413,6 +426,10 @@ const FILLABLE = [
   "instagramHandle",
   "niche",
   "notes",
+  "legalName",
+  "cnae",
+  "companySize",
+  "openedOn",
 ] as const;
 
 /**
@@ -480,6 +497,9 @@ export async function mergeCandidate(db: Db, candidateId: string, secret: string
     if (!known) {
       await tx.update(qualifications).set({ companyId: keepId }).where(eq(qualifications.companyId, dropId));
     }
+    if (!(await tx.$count(instagramProfiles, eq(instagramProfiles.companyId, keepId)))) {
+      await tx.update(instagramProfiles).set({ companyId: keepId }).where(eq(instagramProfiles.companyId, dropId));
+    }
     // The CRM keeps knowing the dropped lead by its old id, so its updates and opt-outs still find the kept one.
     await tx.update(crmLinks).set({ companyId: keepId }).where(eq(crmLinks.companyId, dropId));
     // Branches of the dropped lead now belong to the kept one (and the kept one cannot point at itself).
@@ -488,7 +508,11 @@ export async function mergeCandidate(db: Db, candidateId: string, secret: string
       .set({ groupId: sql`case when ${companies.id} = ${keepId} then null else ${keepId}::uuid end` })
       .where(eq(companies.groupId, dropId));
     await tx.delete(companies).where(eq(companies.id, dropId));
-    if (Object.keys(fill).length) await tx.update(companies).set(fill).where(eq(companies.id, keepId));
+    if (Object.keys(fill).length)
+      await tx
+        .update(companies)
+        .set(fill as Partial<typeof companies.$inferInsert>)
+        .where(eq(companies.id, keepId));
 
     for (const o of others) {
       if (o.id === cand.id) continue;

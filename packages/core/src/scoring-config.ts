@@ -34,6 +34,10 @@ export const scoringConfigSchema = z.object({
         no_whatsapp: 12,
         no_contact_channel: 12,
         ecommerce_platform: 10,
+        site_not_found: 10,
+        instagram_active_no_site: 15,
+        instagram_link_page: 12,
+        instagram_no_link: 5,
       }),
       severity: z.object({ high: points, medium: points, low: points }).default({ high: 20, medium: 10, low: 4 }),
       /** Active Instagram and no working site: the business markets itself but has nowhere to send people. */
@@ -72,6 +76,19 @@ export const scoringConfigSchema = z.object({
       ]),
       /** Already pays for a store platform. */
       paidStorePlatform: points.default(10),
+      instagramFollowers: z.array(band).default([
+        { min: 1000, points: 4 },
+        { min: 5000, points: 8 },
+        { min: 20000, points: 12 },
+      ]),
+      /** Receita Federal data: size ("porte") and years since it opened. */
+      companySize: z
+        .object({ micro: points, small: points, other: points })
+        .default({ micro: 0, small: 10, other: 15 }),
+      companyYears: z.array(band).default([
+        { min: 3, points: 4 },
+        { min: 10, points: 8 },
+      ]),
       ownDomain: points.default(8),
       ownDomainEmail: points.default(5),
       niches: z.array(z.object({ match: z.string(), points })).default([
