@@ -16,6 +16,12 @@ export function startOfDaySP(now: Date): Date {
 /** "2026-12-25" of the São Paulo day. Its midnight is 03:00 UTC of the same date. */
 export const dayKeySP = (at: Date) => startOfDaySP(at).toISOString().slice(0, 10);
 
+/** Monday 00:00 of the São Paulo week containing `now`. */
+export function startOfWeekSP(now: Date): Date {
+  const day = startOfDaySP(now);
+  return new Date(day.getTime() - ((day.getUTCDay() + 6) % 7) * DAY_MS);
+}
+
 export const nextDaySP = (now: Date) => new Date(startOfDaySP(now).getTime() + DAY_MS);
 
 export interface SendState {

@@ -19,7 +19,7 @@ const resultsOf = (content: unknown) =>
   (content as { type: string; content: string; is_error?: boolean }[]).filter((b) => b.type === "tool_result");
 
 describe("assistant eval set (mocked model)", () => {
-  it("has 19 questions", () => expect(CASES).toHaveLength(19));
+  it("has 20 questions", () => expect(CASES).toHaveLength(20));
 
   it.each(CASES.map((c) => [c.question, c] as const))("%s", async (_q, c) => {
     const ids = await seedEvalData(db);
@@ -52,6 +52,7 @@ describe("assistant tools", () => {
       "get_lead",
       "get_metrics",
       "get_pipeline_counts",
+      "get_progress",
       "get_today",
       "list_drafts",
       "propose_note",

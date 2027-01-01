@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { progressConfigSchema } from "./progress-config.ts";
 import { SERVICE_INTERESTS } from "./qualification.ts";
 import { scoringConfigSchema } from "./scoring-config.ts";
 import { BOOKING_PROVIDERS, NOTIFY_EVENTS, STAGES, TIERS } from "./stages.ts";
@@ -72,6 +73,8 @@ export const appConfigSchema = z.object({
     })
     .prefault({}),
   scoring: scoringConfigSchema.prefault({}),
+  /** Points, levels, weekly goal and badges of the Progress page. */
+  gamification: progressConfigSchema.prefault({}),
   outreach: z
     .object({
       /** Leads in these tiers get drafts right after scoring. Others only on request. */

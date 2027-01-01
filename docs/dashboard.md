@@ -44,7 +44,7 @@ Stack decision: [ADR-0001](decisions/0001-server-rendered-dashboard.md) (server-
 | **Metrics** | Reply rate by niche, channel and variant; cost per qualified lead; calls per week; funnel by stage. Definitions in [ADR-0015](decisions/0015-metrics-definitions.md) | M5 ✅ |
 | **Public demo** | Read-only, fake data, separate deployment ([ADR-0003](decisions/0003-demo-separate-deployment.md)) | M5 ✅ (not deployed yet) |
 | **Assistant** | Chat panel that answers from the data and proposes actions you confirm. Steps in [assistant.md](assistant.md) | M3 ✅ → M5 ✅ |
-| **Gamification** | Placeholder, see below | M6 |
+| **Progress** (gamification) | Level, weekly goal and missions, streak, badges, points by source. See below | M6 ✅ |
 
 ## Navigation
 
@@ -53,21 +53,17 @@ Today
 Prospecting:  Campaigns · Leads · Import · CNPJ data · Duplicates
 Outreach:     Approval queue · Outbox
 Inbound:      Conversations · Calls
-Insights:     Metrics · Usage and costs · Assistant
+Insights:     Metrics · Progress · Usage and costs · Assistant
 System:       CRM · Jobs · Opt-outs · Settings
 ```
 
 Sections appear when their milestone ships. There are no placeholder links.
 
-## Gamification (placeholder)
+## Gamification
 
-Diego will send the details later. The idea: the operator levels up by using the platform. It is planned as **M6**, after Metrics, because it needs action history and outcome data to score anything.
+`/progress` shows the level, this week's goal and missions, the streak, badges, points per week and where the points come from. Today has a small card with the level and the week. Rules and the reasons behind them: [ADR-0016](decisions/0016-gamification.md).
 
-What earlier milestones already provide, so M6 is mostly UI and rules:
-- The append-only **audit log** (M3) and `stage_events` record every action with its actor and time. Points are computed from these events, never stored as a separate truth.
-- Point rules go in config, like the scoring rules, so they can change without a migration.
-
-Guardrail for when we design it: reward outcomes and good habits (reviewing a draft carefully, replies, calls booked, opt-outs honored), never raw volume of sends. Volume rewards would push against the 20/day email cap and the human-in-the-loop rule.
+Results are worth the most, good habits a little, and sending nothing. Keep it that way when changing the rules: points for volume would push against the daily email cap and the human-in-the-loop rule.
 
 ## Definition of done for a screen
 

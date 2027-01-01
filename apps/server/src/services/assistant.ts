@@ -28,6 +28,7 @@ import { type ActionResult, regenerateDraft } from "./drafts.ts";
 import { addNote, changeStage, getGroup, listLeads } from "./leads.ts";
 import { asData, callClaude, LlmBudgetError, LlmOffError, llmSpentToday, textOf } from "./llm.ts";
 import { metricsReport, type Rate, SMALL_SAMPLE } from "./metrics.ts";
+import { progressReport } from "./progress.ts";
 import type { Runtime } from "./runtime.ts";
 import { latestScore } from "./scoring.ts";
 import { todayData } from "./today.ts";
@@ -283,6 +284,31 @@ export const ASSISTANT_TOOLS: Record<string, Tool> = {
           qualified: r.qualified,
           cost_per_qualified_usd: r.costPerQualified && cents(r.costPerQualified),
           campaigns: r.perCampaign.slice(0, ROWS).map(({ id: _id, usd, ...c }) => ({ ...c, cost_usd: cents(usd) })),
+        },
+        leads: [],
+      };
+    },
+  ),
+  get_progress: tool(
+    "The operator's own progress: points, level, this week's points against the goal, missions, streak of active weeks, badges, and what each result or habit is worth.",
+    z.object({}),
+    async (_db, _i, rt) => {
+      const p = await progressReport(rt);
+      if (!p) return { data: { note: "Gamification is turned off in APP_CONFIG" }, leads: [] };
+      const { outcomes, habits } = rt.settings.config.gamification;
+      return {
+        data: {
+          points: p.points,
+          level: { number: p.level.number, name: p.level.name },
+          next_level: p.level.next && { name: p.level.next.name, points_missing: p.level.next.points - p.points },
+          this_week: p.week,
+          streak_weeks: p.streak,
+          badges_earned: p.badges.filter((b) => b.earnedAt).map((b) => b.name),
+          badges_next: p.badges
+            .filter((b) => !b.earnedAt)
+            .map((b) => ({ name: b.name, how: b.description, done: b.done, of: b.target })),
+          points_for_results: outcomes,
+          points_for_habits: habits,
         },
         leads: [],
       };

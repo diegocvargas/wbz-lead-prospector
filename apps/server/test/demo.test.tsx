@@ -1,5 +1,6 @@
 import {
   appState,
+  auditLog,
   calls,
   companies,
   conversations,
@@ -49,10 +50,11 @@ describe("demo data", () => {
     for (const m of await db.select().from(messages)) expect(m.recipient).toMatch(/\.test$/);
     for (const d of await db.select().from(drafts)) expect(d.body).toContain("wa.me/5500900000000?");
     // Nothing happened in the future, except calls.
-    for (const t of [stageEvents, drafts, messages, companies]) {
+    for (const t of [stageEvents, drafts, messages, companies, auditLog]) {
       expect(await db.$count(t, sql`created_at > now()`)).toBe(0);
     }
 
+    const logged = await countRows(db, "audit_log");
     const conv = (await db.select().from(conversations))[0];
     const booked = rows.find((c) => c.stage === "call_booked");
     const pages = [
@@ -70,6 +72,7 @@ describe("demo data", () => {
       "/cnpj",
       "/metrics",
       "/metrics?range=all",
+      "/progress",
       "/usage",
       "/assistant",
       "/crm",
@@ -91,7 +94,7 @@ describe("demo data", () => {
     }
     // Looking around wrote nothing and called no one.
     expect((await db.select().from(conversations)).every((c) => c.seenAt === null)).toBe(true);
-    expect(await countRows(db, "audit_log")).toBe(0);
+    expect(await countRows(db, "audit_log")).toBe(logged);
     expect(requests).toHaveLength(0);
     expect(queue.take()).toHaveLength(0);
 

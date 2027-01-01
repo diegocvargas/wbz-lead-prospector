@@ -267,6 +267,11 @@ export const CASES: EvalCase[] = [
     tools: [{ name: "get_today", input: {} }],
     facts: ["Advocacia Dutra"],
   },
+  {
+    question: "Qual é a minha meta de pontos da semana?",
+    tools: [{ name: "get_progress", input: {} }],
+    facts: ["100"],
+  },
 ];
 
 const plain = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();

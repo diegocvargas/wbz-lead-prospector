@@ -20,6 +20,7 @@ import {
 import {
   assistantChats,
   assistantMessages,
+  auditLog,
   audits,
   calls,
   campaignCompanies,
@@ -305,6 +306,7 @@ async function build(rt: Runtime, now: Date): Promise<Rows> {
   const jobRows = rowsOf(jobs);
   const cnpjRows = rowsOf(cnpjRuns);
   const suppressionRows = rowsOf(suppressions);
+  const actionRows = rowsOf(auditLog);
   const chatRows = rowsOf(assistantChats);
   const chatMessageRows = rowsOf(assistantMessages);
 
@@ -491,6 +493,16 @@ async function build(rt: Runtime, now: Date): Promise<Rows> {
           decidedAt: approve ? new Date(when.getTime() + 40 * 60_000) : null,
           createdAt: when,
         });
+        if (status === "approved") {
+          actionRows.push({
+            actor: "user",
+            action: "draft.approve",
+            entityType: "draft",
+            entityId: id,
+            details: { channel: "email", variant: v === 0 ? "A" : "B", edited: step === 0 && i % 4 === 0 },
+            createdAt: new Date(Math.min(when.getTime() + 40 * 60_000, now.getTime())),
+          });
+        }
         return { id, subject: full, body };
       });
       llm("draft", n, companyId, when);
@@ -602,8 +614,19 @@ async function build(rt: Runtime, now: Date): Promise<Rows> {
       go("call_booked", booked, p.whatsapp ? "system" : "user");
       const callDay = p.callIn != null ? -p.callIn : Math.max(replied - 3, 1);
       const startsAt = new Date(today - callDay * DAY + (14.5 + (i % 4)) * 3_600_000);
+      const callId = r.uuid();
+      if (p.callIn == null) {
+        actionRows.push({
+          actor: "user",
+          action: "call.outcome",
+          entityType: "call",
+          entityId: callId,
+          details: { outcome: "done" },
+          createdAt: new Date(startsAt.getTime() + 30 * 60_000),
+        });
+      }
       callRows.push({
-        id: r.uuid(),
+        id: callId,
         companyId: id,
         conversationId,
         provider: "google",
