@@ -3,7 +3,7 @@ import type { calls, companies, conversations, qualifications, waMessages } from
 import type { listCalls } from "../services/calls.ts";
 import type { listConversations } from "../services/conversations.ts";
 import { type FlashMessage, fmtDate, Layout } from "./layout.tsx";
-import { Badge, Blockers, EmptyState, FilterBar, KeysetPager, PageHeader } from "./ui.tsx";
+import { Badge, Blockers, EmptyState, FilterBar, KeysetPager, PageHeader, StageBadge } from "./ui.tsx";
 
 type Conversation = typeof conversations.$inferSelect;
 type Call = typeof calls.$inferSelect;
@@ -65,7 +65,7 @@ export function ConversationsPage(p: {
             {p.rows.map(({ conversation: c, companyName, stage, last }) => (
               <tr>
                 <td>
-                  <a href={`/conversations/${c.id}`}>{companyName}</a> <Badge>{stage}</Badge>
+                  <a href={`/conversations/${c.id}`}>{companyName}</a> <StageBadge stage={stage} />
                   {isUnseen(c) && <Badge kind="human">new</Badge>}
                 </td>
                 <td class="small">{last}</td>
@@ -360,7 +360,7 @@ export function CallsPage(p: Awaited<ReturnType<typeof listCalls>> & { blockers:
               <tr>
                 <td class="nowrap">{fmtDate(call.startsAt)}</td>
                 <td>
-                  <LeadLink call={call} name={companyName} /> <Badge>{stage}</Badge>
+                  <LeadLink call={call} name={companyName} /> <StageBadge stage={stage} />
                 </td>
                 <td>
                   <Badge kind={call.status}>{call.status === "booked" ? "no outcome yet" : call.status}</Badge>

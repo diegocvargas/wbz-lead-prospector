@@ -1,12 +1,14 @@
 import type { Progress } from "@wbz/core";
+import { OVERVIEW_DAYS, type Overview } from "../services/overview.ts";
 import type { todayData } from "../services/today.ts";
 import { DraftBacklogButton } from "./approvals.tsx";
 import { type FlashMessage, fmtDate, fmtTime, fmtUsd, Layout } from "./layout.tsx";
-import { LevelCard } from "./progress.tsx";
+import { OverviewCharts } from "./overview.tsx";
 import { Blockers, EmptyState, Meter, PageHeader, TierBadge } from "./ui.tsx";
 
 export function TodayPage(p: {
   data: Awaited<ReturnType<typeof todayData>>;
+  overview: Overview;
   progress: Progress | null;
   now: Date;
   flash?: FlashMessage;
@@ -18,10 +20,39 @@ export function TodayPage(p: {
     d.failed > 0 && { href: "/outbox?status=failed", text: `${d.failed} email(s) failed and need a decision` },
     ...d.overBudget.map((c) => ({ href: `/campaigns/${c.id}`, text: `Campaign "${c.name}" reached a budget cap` })),
   ].filter((x) => x !== false);
+  const todo = [
+    { n: d.waiting.length, href: "/conversations?mode=human", text: "waiting on WhatsApp" },
+    { n: d.pendingDrafts, href: "/approvals", text: `draft${d.pendingDrafts === 1 ? "" : "s"} to review` },
+    { n: d.byHand, href: "/outbox?channel=instagram_dm&status=queued", text: "to send by hand" },
+    {
+      n: d.queued,
+      href: "/outbox?channel=email&status=queued",
+      text: `email${d.queued === 1 ? "" : "s"} waiting to leave`,
+    },
+    {
+      n: d.replies.length,
+      href: "/leads?stage=replied",
+      text: `open repl${d.replies.length === 1 ? "y" : "ies"} this week`,
+    },
+  ];
   return (
     <Layout title="Today" active="/" flash={p.flash}>
-      <PageHeader title="Today" />
-      <p class="muted">{date}</p>
+      <PageHeader
+        title="Today"
+        actions={
+          <nav class="segments" aria-label="Period of the charts">
+            {OVERVIEW_DAYS.map((n) => (
+              <a
+                href={n === "30" ? "/" : `/?days=${n}`}
+                aria-current={Number(n) === p.overview.days ? "true" : undefined}
+              >
+                {n} days
+              </a>
+            ))}
+          </nav>
+        }
+      />
+      <p class="muted subtitle">{date}</p>
       {problems.length > 0 && (
         <div class="flash error" role="alert">
           <strong>Needs attention</strong>
@@ -34,20 +65,16 @@ export function TodayPage(p: {
           </ul>
         </div>
       )}
-      <div class="tiles">
-        <a class="tile" href="/approvals">
-          <span class="tile-n">{d.pendingDrafts}</span> draft{d.pendingDrafts === 1 ? "" : "s"} to review
-        </a>
-        <a class="tile" href="/outbox?channel=instagram_dm&status=queued">
-          <span class="tile-n">{d.byHand}</span> to send by hand
-        </a>
-        <a class="tile" href="/outbox?channel=email&status=queued">
-          <span class="tile-n">{d.queued}</span> email{d.queued === 1 ? "" : "s"} waiting to leave
-        </a>
-        <a class="tile" href="/leads?stage=replied">
-          <span class="tile-n">{d.replies.length}</span> open repl{d.replies.length === 1 ? "y" : "ies"} this week
-        </a>
-      </div>
+      <ul class="todo" aria-label="To do">
+        {todo.map((t) => (
+          <li>
+            <a class={t.n > 0 ? "on" : undefined} href={t.href}>
+              <strong>{t.n}</strong> {t.text}
+            </a>
+          </li>
+        ))}
+      </ul>
+      <OverviewCharts report={p.overview} progress={p.progress} />
       <div class="grid">
         {d.waiting.length > 0 && (
           <section class="card">
@@ -136,15 +163,6 @@ export function TodayPage(p: {
             </dd>
           </dl>
         </section>
-        {p.progress && (
-          <section class="card">
-            <h2>Progress</h2>
-            <LevelCard progress={p.progress} />
-            <p class="small">
-              <a href="/progress">Weekly goal, missions and badges</a>
-            </p>
-          </section>
-        )}
         {(d.unscored > 0 || (d.undrafted > 0 && !d.draftingBlockers.length)) && (
           <section class="card">
             <h2>Backlog</h2>

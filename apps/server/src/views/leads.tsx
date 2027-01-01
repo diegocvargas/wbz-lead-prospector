@@ -22,7 +22,7 @@ import { QualificationTab } from "./inbound.tsx";
 import { InstagramCard } from "./instagram.tsx";
 import { Flash, fmtDate, fmtNumber, Layout } from "./layout.tsx";
 import { DraftsTab, ScoresTab } from "./lead-outreach.tsx";
-import { Badge, EmptyState, FilterBar, KeysetPager, PageHeader, TierBadge } from "./ui.tsx";
+import { Avatar, Badge, EmptyState, FilterBar, KeysetPager, PageHeader, StageBadge, TierBadge } from "./ui.tsx";
 
 type Company = typeof companies.$inferSelect;
 
@@ -132,8 +132,13 @@ export function LeadList(p: LeadListProps) {
             {p.rows.map((r) => (
               <tr>
                 <td>
-                  <a href={`/leads/${r.id}`}>{r.name}</a>
-                  {r.groupId && <span class="small muted"> · branch</span>}
+                  <div class="who">
+                    <Avatar name={r.name} />
+                    <div>
+                      <a href={`/leads/${r.id}`}>{r.name}</a>
+                      {r.groupId && <span class="small muted"> · branch</span>}
+                    </div>
+                  </div>
                 </td>
                 <td class="nowrap">
                   <TierBadge tier={r.tier} /> {r.priority}
@@ -143,7 +148,7 @@ export function LeadList(p: LeadListProps) {
                 <td>{r.domain ?? <span class="muted">no site</span>}</td>
                 <td class="small">{r.platform}</td>
                 <td>
-                  <Badge>{r.stage}</Badge>
+                  <StageBadge stage={r.stage} />
                 </td>
                 <td class="small muted">{r.source}</td>
                 <td class="small muted">{fmtDate(r.createdAt)}</td>
@@ -208,7 +213,9 @@ export function LeadPage(p: LeadPageProps) {
   const c = p.company;
   return (
     <Layout title={c.name} active="/leads">
-      <h1>{c.name}</h1>
+      <h1 class="who">
+        <Avatar name={c.name} /> {c.name}
+      </h1>
       {p.flash && <Flash kind={p.flash.kind}>{p.flash.text}</Flash>}
       <nav class="tabs" aria-label="Lead sections">
         {LEAD_TABS.map((t) => (
@@ -296,7 +303,7 @@ function Overview(p: LeadPageProps) {
         <section class="card">
           <h2>Stage</h2>
           <p>
-            <span class="badge">{c.stage}</span>
+            <StageBadge stage={c.stage} />
           </p>
           {c.stage === "opted_out" ? (
             <p class="muted">This lead opted out. That is permanent, so its stage can't change.</p>

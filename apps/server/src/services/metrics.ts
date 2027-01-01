@@ -4,6 +4,7 @@ import {
   campaignCompanies,
   campaigns,
   companies,
+  type DbOrTx,
   drafts,
   llmCalls,
   messages,
@@ -39,7 +40,7 @@ export interface Rate {
   replied: number;
 }
 
-function rates<T>(rows: T[], key: (r: T) => string, replied: (r: T) => boolean): Rate[] {
+export function rates<T>(rows: T[], key: (r: T) => string, replied: (r: T) => boolean): Rate[] {
   const map = new Map<string, Rate>();
   for (const r of rows) {
     const k = key(r);
@@ -51,16 +52,9 @@ function rates<T>(rows: T[], key: (r: T) => string, replied: (r: T) => boolean):
   return [...map.values()].sort((a, b) => b.sent - a.sent || a.key.localeCompare(b.key));
 }
 
-/**
- * What the outreach brought in. Everything comes from sent messages and
- * `stage_events`. Leads count from the day of their first message, so a period
- * shows what became of the leads contacted in it, replies that came later included.
- */
-export async function metricsReport(rt: Pick<Runtime, "db" | "settings">, now: Date, range: MetricRange) {
-  const { db } = rt;
-  const days = METRIC_RANGES[range];
-  const since = days ? new Date(startOfDaySP(now).getTime() - (days - 1) * DAY) : new Date(0);
-  const [sent, events, perCampaignLeads, names, llm, places, waSent, booked] = await Promise.all([
+/** Every sent message and what came after it, by lead. Also read by the charts on Today. */
+export async function outreachHistory(db: DbOrTx) {
+  const [sent, events] = await Promise.all([
     db
       .select({
         companyId: messages.companyId,
@@ -81,25 +75,7 @@ export async function metricsReport(rt: Pick<Runtime, "db" | "settings">, now: D
       .from(stageEvents)
       .where(inArray(stageEvents.toStage, ["replied", "qualified", "call_booked", "proposal_sent", "won", "opted_out"]))
       .orderBy(asc(stageEvents.createdAt)),
-    db.select().from(campaignCompanies),
-    db.select({ id: campaigns.id, name: campaigns.name }).from(campaigns),
-    db
-      .select({ campaignId: llmCalls.campaignId, usd: sql<number>`sum(${llmCalls.costUsd})::float8` })
-      .from(llmCalls)
-      .where(gte(llmCalls.createdAt, since))
-      .groupBy(llmCalls.campaignId),
-    db
-      .select({ campaignId: placesSpend.campaignId, usd: sql<number>`sum(${placesSpend.costUsd})::float8` })
-      .from(placesSpend)
-      .where(gte(placesSpend.day, dayKeySP(since)))
-      .groupBy(placesSpend.campaignId),
-    db.$count(waMessages, and(isNotNull(waMessages.sentAt), gte(waMessages.sentAt, since))),
-    db
-      .select({ at: calls.createdAt })
-      .from(calls)
-      .where(notInArray(calls.status, ["pending", "failed", "cancelled"])),
   ]);
-
   type Sent = (typeof sent)[number] & { sentAt: Date };
   const byLead = Map.groupBy(sent as Sent[], (m) => m.companyId);
   const eventsOf = Map.groupBy(events, (e) => e.companyId);
@@ -114,19 +90,61 @@ export async function metricsReport(rt: Pick<Runtime, "db" | "settings">, now: D
     return {
       id,
       first,
+      repliedAt: reply?.at ?? null,
       rank: Math.max(0, ...after.map((e) => RANK[e.to] ?? 0)),
       optedOut: after.some((e) => e.to === "opted_out"),
     };
   });
-  const cohort = leads.filter((l) => l.first.sentAt >= since);
-  const inRange = (sent as Sent[]).filter((m) => m.sentAt >= since);
-  const replied = (l: (typeof leads)[number]) => l.rank >= 1;
-  const hit = (m: Sent) => answered.has(m);
+  return { sent: sent as Sent[], events, leads, answered };
+}
 
-  // Every lead that qualified in the period, also those who wrote first on WhatsApp: the money was spent on both.
-  const qualifiedAt = new Map<string, Date>();
-  for (const e of events)
-    if ((RANK[e.to] ?? 0) >= 2 && !qualifiedAt.has(e.companyId)) qualifiedAt.set(e.companyId, e.at);
+/** Calls that hold a place on the calendar, by the day they were booked. */
+export const bookedCalls = (db: DbOrTx) =>
+  db
+    .select({ at: calls.createdAt })
+    .from(calls)
+    .where(notInArray(calls.status, ["pending", "failed", "cancelled"]));
+
+/** When each lead qualified, also those who wrote first on WhatsApp: the money was spent on both. */
+export function qualifiedDates(events: { companyId: string; to: Stage; at: Date }[]) {
+  const first = new Map<string, Date>();
+  for (const e of events) if ((RANK[e.to] ?? 0) >= 2 && !first.has(e.companyId)) first.set(e.companyId, e.at);
+  return first;
+}
+
+/**
+ * What the outreach brought in. Everything comes from sent messages and
+ * `stage_events`. Leads count from the day of their first message, so a period
+ * shows what became of the leads contacted in it, replies that came later included.
+ */
+export async function metricsReport(rt: Pick<Runtime, "db" | "settings">, now: Date, range: MetricRange) {
+  const { db } = rt;
+  const days = METRIC_RANGES[range];
+  const since = days ? new Date(startOfDaySP(now).getTime() - (days - 1) * DAY) : new Date(0);
+  const [{ sent, events, leads, answered }, perCampaignLeads, names, llm, places, waSent, booked] = await Promise.all([
+    outreachHistory(db),
+    db.select().from(campaignCompanies),
+    db.select({ id: campaigns.id, name: campaigns.name }).from(campaigns),
+    db
+      .select({ campaignId: llmCalls.campaignId, usd: sql<number>`sum(${llmCalls.costUsd})::float8` })
+      .from(llmCalls)
+      .where(gte(llmCalls.createdAt, since))
+      .groupBy(llmCalls.campaignId),
+    db
+      .select({ campaignId: placesSpend.campaignId, usd: sql<number>`sum(${placesSpend.costUsd})::float8` })
+      .from(placesSpend)
+      .where(gte(placesSpend.day, dayKeySP(since)))
+      .groupBy(placesSpend.campaignId),
+    db.$count(waMessages, and(isNotNull(waMessages.sentAt), gte(waMessages.sentAt, since))),
+    bookedCalls(db),
+  ]);
+
+  const cohort = leads.filter((l) => l.first.sentAt >= since);
+  const inRange = sent.filter((m) => m.sentAt >= since);
+  const replied = (l: (typeof leads)[number]) => l.rank >= 1;
+  const hit = (m: (typeof sent)[number]) => answered.has(m);
+
+  const qualifiedAt = qualifiedDates(events);
   const qualifiedIds = new Set([...qualifiedAt].filter(([, at]) => at >= since).map(([id]) => id));
 
   const sum = (rows: { usd: number }[]) => rows.reduce((n, r) => n + r.usd, 0);
