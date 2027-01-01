@@ -35,6 +35,7 @@ const NAV: { group: string; items: [href: string, label: string][] }[] = [
     group: "Insights",
     items: [
       ["/metrics", "Metrics"],
+      ["/progress", "Progress"],
       ["/usage", "Usage and costs"],
       ["/assistant", "Assistant"],
     ],

@@ -4,7 +4,7 @@ Lead generation and qualification for Webcraftz. The full spec is in [CLAUDE.md]
 
 Plans and decisions: [dashboard](docs/dashboard.md), [assistant](docs/assistant.md), [security baseline](docs/security.md), [portfolio and future product](docs/productization.md), [ADRs](docs/decisions/). The "Source of truth" table in CLAUDE.md says which file owns which fact.
 
-**Status: M5** — import, dedupe and LGPD tools (M1), Google Places discovery and website audit (M2), scoring, first-message drafts, the approval queue, email sending with opt-out, cost tracking and an assistant (M3), plus the WhatsApp agent, call booking, reminders and notifications (M4), and Instagram, CNPJ data, follow-ups, reading of replies, the daily digest, metrics and the public demo (M5). Next: gamification (M6), when its details are decided.
+**Status: M6** — import, dedupe and LGPD tools (M1), Google Places discovery and website audit (M2), scoring, first-message drafts, the approval queue, email sending with opt-out, cost tracking and an assistant (M3), plus the WhatsApp agent, call booking, reminders and notifications (M4), and Instagram, CNPJ data, follow-ups, reading of replies, the daily digest, metrics and the public demo (M5), and gamification (M6).
 
 ## Layout
 
@@ -214,6 +214,10 @@ At 8:00 (São Paulo) you get today's calls, who is waiting, new replies, drafts 
 ### Metrics
 
 `/metrics` shows the funnel, reply rate by niche, channel, version and follow-up, calls per week and cost per qualified lead. [ADR-0015](docs/decisions/0015-metrics-definitions.md) says how each number is counted. The assistant answers from the same numbers.
+
+### Progress (gamification)
+
+`/progress` shows your level, weekly goal, streak and badges, computed from what already happened. Results (replies, calls, deals) are worth the most, good habits a little, and sending nothing. [ADR-0016](docs/decisions/0016-gamification.md) has the rules. Change them under `gamification` in `APP_CONFIG`, or turn it off with `"gamification":{"enabled":false}`.
 
 ### Public demo
 

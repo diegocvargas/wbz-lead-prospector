@@ -1,4 +1,4 @@
-import { dayKeySP, type Stage, startOfDaySP } from "@wbz/core";
+import { dayKeySP, type Stage, startOfDaySP, startOfWeekSP } from "@wbz/core";
 import {
   calls,
   campaignCompanies,
@@ -173,17 +173,11 @@ export async function metricsReport(rt: Pick<Runtime, "db" | "settings">, now: D
 }
 export type MetricsReport = Awaited<ReturnType<typeof metricsReport>>;
 
-/** Monday of the São Paulo week. */
-function weekOf(at: Date): Date {
-  const day = startOfDaySP(at);
-  return new Date(day.getTime() - ((day.getUTCDay() + 6) % 7) * DAY);
-}
-
 function callsPerWeek(at: Date[], now: Date, since: Date) {
-  const last = weekOf(now).getTime();
-  const first = Math.max(weekOf(since).getTime(), last - (WEEKS_SHOWN - 1) * 7 * DAY);
+  const last = startOfWeekSP(now).getTime();
+  const first = Math.max(startOfWeekSP(since).getTime(), last - (WEEKS_SHOWN - 1) * 7 * DAY);
   const count = new Map<string, number>();
-  for (const d of at) count.set(dayKeySP(weekOf(d)), (count.get(dayKeySP(weekOf(d))) ?? 0) + 1);
+  for (const d of at) count.set(dayKeySP(startOfWeekSP(d)), (count.get(dayKeySP(startOfWeekSP(d))) ?? 0) + 1);
   const out: { week: string; calls: number }[] = [];
   for (let t = first; t <= last; t += 7 * DAY) {
     const week = dayKeySP(new Date(t));

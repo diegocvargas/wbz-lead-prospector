@@ -7,12 +7,14 @@ import { logError } from "../lib/log.ts";
 import { ask, decideProposal, deleteChat, getChat, listChats } from "../services/assistant.ts";
 import { llmSpentToday } from "../services/llm.ts";
 import { metricsReport } from "../services/metrics.ts";
+import { callsToRecord, progressReport } from "../services/progress.ts";
 import { inDemo, type Runtime } from "../services/runtime.ts";
 import { todayData } from "../services/today.ts";
 import { usageReport } from "../services/usage.ts";
 import { AssistantPage } from "../views/assistant.tsx";
 import type { FlashMessage } from "../views/layout.tsx";
 import { MetricsPage } from "../views/metrics.tsx";
+import { ProgressPage } from "../views/progress.tsx";
 import { TodayPage } from "../views/today.tsx";
 import { UsagePage } from "../views/usage.tsx";
 import { type App, idParam } from "./shared.ts";
@@ -23,13 +25,25 @@ export function insightRoutes(app: App) {
     const { rt } = c.var;
     const flash =
       c.req.query("done") === "scoring" ? { kind: "ok" as const, text: "Scoring queued. Refresh in a minute." } : null;
-    return c.html(<TodayPage data={await todayData(rt)} now={rt.now()} flash={flash} />);
+    const [data, progress] = await Promise.all([todayData(rt), progressReport(rt)]);
+    return c.html(<TodayPage data={data} progress={progress} now={rt.now()} flash={flash} />);
   });
 
   app.get("/metrics", async (c) => {
     const { rt } = c.var;
     const range = z.enum(["30", "90", "180", "all"]).catch("90").parse(c.req.query("range"));
     return c.html(<MetricsPage report={await metricsReport(rt, rt.now(), range)} />);
+  });
+
+  app.get("/progress", async (c) => {
+    const { rt, db } = c.var;
+    const [progress, today, toRecord] = await Promise.all([
+      progressReport(rt),
+      todayData(rt),
+      callsToRecord(db, rt.now()),
+    ]);
+    const next = { waiting: today.waiting.length, drafts: today.pendingDrafts, calls: toRecord };
+    return c.html(<ProgressPage progress={progress} next={next} rules={rt.settings.config.gamification} />);
   });
 
   app.get("/usage", async (c) => {

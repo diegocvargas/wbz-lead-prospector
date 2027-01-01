@@ -1,9 +1,16 @@
+import type { Progress } from "@wbz/core";
 import type { todayData } from "../services/today.ts";
 import { DraftBacklogButton } from "./approvals.tsx";
 import { type FlashMessage, fmtDate, fmtTime, fmtUsd, Layout } from "./layout.tsx";
+import { LevelCard } from "./progress.tsx";
 import { Blockers, EmptyState, Meter, PageHeader, TierBadge } from "./ui.tsx";
 
-export function TodayPage(p: { data: Awaited<ReturnType<typeof todayData>>; now: Date; flash?: FlashMessage }) {
+export function TodayPage(p: {
+  data: Awaited<ReturnType<typeof todayData>>;
+  progress: Progress | null;
+  now: Date;
+  flash?: FlashMessage;
+}) {
   const d = p.data;
   const date = p.now.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "full" });
   const problems = [
@@ -129,6 +136,15 @@ export function TodayPage(p: { data: Awaited<ReturnType<typeof todayData>>; now:
             </dd>
           </dl>
         </section>
+        {p.progress && (
+          <section class="card">
+            <h2>Progress</h2>
+            <LevelCard progress={p.progress} />
+            <p class="small">
+              <a href="/progress">Weekly goal, missions and badges</a>
+            </p>
+          </section>
+        )}
         {(d.unscored > 0 || (d.undrafted > 0 && !d.draftingBlockers.length)) && (
           <section class="card">
             <h2>Backlog</h2>

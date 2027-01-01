@@ -95,4 +95,10 @@ ul.issues { list-style:none; padding:8px 12px; margin:0 0 12px; border-radius:6p
 .badge.human { background:#fff4e5; } .badge.bot, .badge.booked { background:#e8f5ec; color:var(--ok); } .badge.no_show { background:#fdecea; color:var(--err); }
 .grid > .wide { grid-column:1/-1; }
 .stack form { margin-top:8px; }
+.level { display:flex; gap:16px; align-items:center; } .level > div { flex:1; min-width:0; } .level strong { font-size:18px; }
+.level progress, .missions progress { display:block; width:100%; height:8px; margin:6px 0; accent-color:var(--accent); }
+.medal { flex:none; } .medal circle { fill:var(--accent); } .medal .rim { fill:none; stroke:#fff; stroke-width:1.5; opacity:.6; } .medal text { fill:#fff; font-weight:700; }
+.badges { list-style:none; padding:0; margin:0; display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:12px; }
+.badges li { display:flex; gap:12px; align-items:center; background:#fff; border:1px solid var(--line); border-radius:8px; padding:12px; } .badges strong, .badges span { display:block; }
+.badges li.locked { border-style:dashed; background:none; } .badges li.locked .medal circle { fill:#fff; stroke:var(--muted); } .badges li.locked .medal .rim { display:none; } .badges li.locked .medal text { fill:var(--muted); }
 `;

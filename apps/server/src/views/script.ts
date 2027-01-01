@@ -138,7 +138,7 @@ export const APP_JS = `(() => {
   };
 
   // Shortcuts: "/" focuses search; "g" then a letter goes to a section, except on pages that use G themselves. Never while typing.
-  const GO = { t: "/", a: "/approvals", b: "/outbox", m: "/metrics", u: "/usage", w: "/conversations", h: "/calls", c: "/campaigns", l: "/leads", i: "/imports", d: "/dedupe", j: "/jobs", o: "/suppressions", s: "/settings" };
+  const GO = { t: "/", a: "/approvals", b: "/outbox", m: "/metrics", p: "/progress", u: "/usage", w: "/conversations", h: "/calls", c: "/campaigns", l: "/leads", i: "/imports", d: "/dedupe", j: "/jobs", o: "/suppressions", s: "/settings" };
   let pendingG = 0;
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && typing(document.activeElement)) return document.activeElement.blur();

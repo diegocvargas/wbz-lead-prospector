@@ -15,6 +15,8 @@ export * from "./mapping.ts";
 export * from "./normalize.ts";
 export * from "./outreach.ts";
 export * from "./places.ts";
+export * from "./progress.ts";
+export * from "./progress-config.ts";
 export * from "./proposals.ts";
 export * from "./qualification.ts";
 export * from "./reviews.ts";
