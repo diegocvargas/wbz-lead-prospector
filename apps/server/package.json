@@ -20,7 +20,7 @@
     "@wbz/db": "workspace:*",
     "csv-parse": "^7.0.3",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.28",
+    "hono": "^5.0.6",
     "imapflow": "^2.15.2",
     "nodemailer": "^11.1.0",
     "zod": "^4.6.7"
