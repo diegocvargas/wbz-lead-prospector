@@ -18,6 +18,8 @@ import { csrf } from "hono/csrf";
 import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import { z } from "zod";
+import { LOGO_SVG } from "./assets/logo.ts";
+import { OUTFIT_WOFF2 } from "./assets/outfit-font.ts";
 import { authMiddleware } from "./lib/auth.ts";
 import { parseTable } from "./lib/csv.ts";
 import type { Settings } from "./lib/env.ts";
@@ -127,6 +129,7 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
         // The assistant's streamed answer.
         connectSrc: ["'self'"],
         imgSrc: ["'self'"],
+        fontSrc: ["'self'"],
         formAction: ["'self'"],
         frameAncestors: demo ? demoFrameAncestors(config.brand.websiteUrl) : ["'none'"],
         baseUri: ["'none'"],
@@ -200,6 +203,16 @@ export function createApp(settings: Settings, resolve: ResolveDeps, io: AppIo) {
   app.get("/assets/app.css", (c) => {
     c.header("Cache-Control", "public, max-age=3600");
     return c.body(CSS, 200, { "Content-Type": "text/css; charset=utf-8" });
+  });
+
+  app.get("/assets/outfit.woff2", (c) => {
+    c.header("Cache-Control", "public, max-age=604800");
+    return c.body(OUTFIT_WOFF2, 200, { "Content-Type": "font/woff2" });
+  });
+
+  app.get("/assets/logo.svg", (c) => {
+    c.header("Cache-Control", "public, max-age=604800");
+    return c.body(LOGO_SVG, 200, { "Content-Type": "image/svg+xml" });
   });
 
   app.get("/assets/app.js", (c) => {

@@ -1,12 +1,13 @@
 import { raw } from "hono/html";
 import type { Child } from "hono/jsx";
+import { CSS_VERSION } from "./styles.ts";
 
 /** Without it browsers use quirks mode, where tables ignore the page font size. */
 export const DOCTYPE = raw("<!DOCTYPE html>");
 
 /** Grouped navigation (docs/dashboard.md). A section appears only when its milestone ships. */
 const NAV: { group: string; items: [href: string, label: string][] }[] = [
-  { group: "Home", items: [["/", "Today"]] },
+  { group: "Today", items: [["/", "Today"]] },
   {
     group: "Prospecting",
     items: [
@@ -54,6 +55,7 @@ const NAV: { group: string; items: [href: string, label: string][] }[] = [
 export type FlashMessage = { kind: "ok" | "error"; text: string } | null | undefined;
 
 export function Layout(props: { title: string; active?: string; flash?: FlashMessage; children: Child }) {
+  const current = NAV.find((g) => g.items.some(([href]) => href === props.active));
   return (
     <>
       {DOCTYPE}
@@ -63,30 +65,33 @@ export function Layout(props: { title: string; active?: string; flash?: FlashMes
           <meta name="viewport" content="width=device-width, initial-scale=1" />
           <meta name="robots" content="noindex, nofollow" />
           <title>{props.title} · Prospector</title>
-          <link rel="stylesheet" href="/assets/app.css" />
+          <link rel="icon" href="/assets/logo.svg" type="image/svg+xml" />
+          <link rel="stylesheet" href={`/assets/app.css?v=${CSS_VERSION}`} />
           <script src="/assets/app.js" defer />
         </head>
         <body>
           <a class="skip" href="#main">
             Skip to content
           </a>
-          <aside class="sidebar">
+          <header class="topbar">
             <a class="brand" href="/">
-              Prospector
+              <img src="/assets/logo.svg" alt="" width="32" height="32" /> Prospector
             </a>
-            <nav aria-label="Main">
+            <nav class="nav" aria-label="Main">
               {NAV.map((g) => (
-                <div class="nav-group">
-                  <div class="nav-title">{g.group}</div>
-                  {g.items.map(([href, label]) => (
-                    <a href={href} aria-current={props.active === href ? "page" : undefined}>
-                      {label}
-                    </a>
-                  ))}
-                </div>
+                <NavGroup {...g} open={g === current} />
               ))}
             </nav>
-          </aside>
+          </header>
+          {current && current.items.length > 1 && (
+            <nav class="subnav" aria-label={current.group}>
+              {current.items.map(([href, label]) => (
+                <a href={href} aria-current={props.active === href ? "page" : undefined}>
+                  {label}
+                </a>
+              ))}
+            </nav>
+          )}
           <main id="main">
             {props.flash && <Flash kind={props.flash.kind}>{props.flash.text}</Flash>}
             {props.children}
@@ -94,6 +99,25 @@ export function Layout(props: { title: string; active?: string; flash?: FlashMes
         </body>
       </html>
     </>
+  );
+}
+
+/** The group leads to its first page. Its other pages show on hover or focus, or under the bar when it is the current one. */
+function NavGroup(p: (typeof NAV)[number] & { open: boolean }) {
+  const single = p.items.length === 1;
+  return (
+    <div class="nav-group">
+      <a href={p.items[0]?.[0]} aria-current={p.open ? (single ? "page" : "true") : undefined}>
+        {p.group}
+      </a>
+      {!single && !p.open && (
+        <div class="nav-menu">
+          {p.items.map(([href, label]) => (
+            <a href={href}>{label}</a>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

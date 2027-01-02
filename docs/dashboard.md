@@ -57,7 +57,15 @@ Insights:     Metrics · Progress · Usage and costs · Assistant
 System:       CRM · Jobs · Opt-outs · Settings
 ```
 
+The groups are pills in the top bar. A group leads to its first page and lists the others on hover or focus; the pages of the current group stay under the bar.
+
 Sections appear when their milestone ships. There are no placeholder links.
+
+## Look
+
+Light, rounded cards on a gray page, a dark pill for what is current, and one font (Outfit, served by the app: the CSP allows no other origin). Colors, type and components are all in `views/styles.ts`. Five chart colors (`--c1` to `--c5`) in a fixed order; text never takes a chart color, and every chart also shows its numbers as text or a table.
+
+Today opens with what waits for you, then the last 7, 30 or 90 days against the same time before: four numbers, messages and replies per day, reply rate by niche, the funnel and the week's goal (`services/overview.ts`, same definitions as Metrics).
 
 ## Gamification
 

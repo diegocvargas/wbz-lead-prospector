@@ -7,6 +7,7 @@ import { logError } from "../lib/log.ts";
 import { ask, decideProposal, deleteChat, getChat, listChats } from "../services/assistant.ts";
 import { llmSpentToday } from "../services/llm.ts";
 import { metricsReport } from "../services/metrics.ts";
+import { OVERVIEW_DAYS, overviewReport } from "../services/overview.ts";
 import { callsToRecord, progressReport } from "../services/progress.ts";
 import { inDemo, type Runtime } from "../services/runtime.ts";
 import { todayData } from "../services/today.ts";
@@ -25,8 +26,13 @@ export function insightRoutes(app: App) {
     const { rt } = c.var;
     const flash =
       c.req.query("done") === "scoring" ? { kind: "ok" as const, text: "Scoring queued. Refresh in a minute." } : null;
-    const [data, progress] = await Promise.all([todayData(rt), progressReport(rt)]);
-    return c.html(<TodayPage data={data} progress={progress} now={rt.now()} flash={flash} />);
+    const days = z.enum(OVERVIEW_DAYS).catch("30").parse(c.req.query("days"));
+    const [data, progress, overview] = await Promise.all([
+      todayData(rt),
+      progressReport(rt),
+      overviewReport(rt, rt.now(), Number(days)),
+    ]);
+    return c.html(<TodayPage data={data} overview={overview} progress={progress} now={rt.now()} flash={flash} />);
   });
 
   app.get("/metrics", async (c) => {

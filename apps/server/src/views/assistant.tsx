@@ -1,7 +1,7 @@
 import type { AssistantProposal } from "@wbz/core";
 import type { assistantChats, assistantMessages } from "@wbz/db";
 import { type FlashMessage, fmtDate, Layout } from "./layout.tsx";
-import { Badge, Blockers, PageHeader } from "./ui.tsx";
+import { Blockers, PageHeader, StageBadge } from "./ui.tsx";
 
 type Chat = typeof assistantChats.$inferSelect;
 
@@ -99,7 +99,7 @@ function ProposalCard(p: { messageId: string; index: number; proposal: Assistant
   const what =
     x.kind === "stage" ? (
       <>
-        Move to <Badge>{x.stage}</Badge>
+        Move to <StageBadge stage={x.stage} />
         {x.note && `, with the note "${x.note}"`}
       </>
     ) : x.kind === "note" ? (

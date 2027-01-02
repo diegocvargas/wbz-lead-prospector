@@ -5,7 +5,7 @@ const H = 200;
 const M = { top: 20, right: 8, bottom: 24, left: 56 };
 
 /** Round up to 1, 2 or 5 times a power of ten, so the axis has clean numbers. */
-function niceMax(v: number): number {
+export function niceMax(v: number): number {
   const p = 10 ** Math.floor(Math.log10(v));
   return ([1, 2, 5, 10].find((m) => v <= m * p * 1.0001) ?? 10) * p;
 }

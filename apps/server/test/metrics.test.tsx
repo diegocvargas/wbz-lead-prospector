@@ -15,6 +15,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.tsx";
 import { metricsReport } from "../src/services/metrics.ts";
+import { overviewReport } from "../src/services/overview.ts";
 import { fakeHttp, makeRuntime, OUTREACH_ENV, testIo } from "./fakes.ts";
 import { useTestDb } from "./helpers.ts";
 
@@ -188,5 +189,55 @@ describe("metrics", () => {
     expect(html).toContain("few");
     await get("/metrics?range=99999");
     expect((await app.request("/metrics")).status).toBe(401);
+  });
+});
+
+describe("overview on Today", () => {
+  const page = async (path: string) => {
+    const settings = rt().settings;
+    const app = createApp(settings, async () => ({ db, settings, queue: { send: async () => {} } }), testIo());
+    return app.request(path, { headers: { Authorization: `Basic ${btoa("diego:correct-horse-battery")}` } });
+  };
+
+  it("compares the period with the one before it, with the same rules as Metrics", async () => {
+    await lead("odontologia", [{ days: 3 }, { days: 1 }], [["replied", 0]]);
+    await lead("advocacia", [{ days: 2 }]);
+    await lead("odontologia", [{ days: 9 }], [["qualified", 2]]);
+    // Before both periods.
+    await lead("odontologia", [{ days: 40 }], [["replied", 39]]);
+
+    const o = await overviewReport(rt(), NOW, 7);
+    expect(o.contacted).toMatchObject({ value: 2, before: 1 });
+    expect(o.contacted.spark.reduce((a, b) => a + b)).toBe(2);
+    expect(o.replyRate).toMatchObject({ value: 0.5, before: 1 });
+    expect(o.qualified).toMatchObject({ value: 1, before: 0 });
+    expect(o.funnel).toEqual([2, 1, 0, 0]);
+    expect(o.activity).toHaveLength(7);
+    expect(o.activity.at(-1)).toEqual({ day: "2026-12-23", sent: 0, replies: 1 });
+    expect(o.activity.at(-4)).toEqual({ day: "2026-12-20", sent: 1, replies: 0 });
+    // The reply of the lead contacted earlier still shows on its day.
+    expect(o.activity.reduce((a, d) => a + d.replies, 0)).toBe(2);
+
+    const month = await metricsReport(rt(), NOW, "30");
+    expect((await overviewReport(rt(), NOW, 30)).funnel).toEqual(month.funnel.slice(0, 4).map((f) => f.leads));
+  });
+
+  it("renders with and without data, escapes names and ignores an unknown period", async () => {
+    expect(await (await page("/")).text()).toContain("The charts start with the first message you send");
+    await lead("<b>odontologia</b>", [{ days: 3 }], [["replied", 1]]);
+    for (const path of ["/", "/?days=7", "/?days=90", "/?days=zzz"]) {
+      const res = await page(path);
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).toContain("Outreach funnel");
+      expect(html).not.toMatch(/<b>odontologia|NaN|Infinity/);
+    }
+  });
+
+  it("serves the font and the logo the pages use", async () => {
+    const font = await page("/assets/outfit.woff2");
+    expect(font.headers.get("content-type")).toBe("font/woff2");
+    expect(new TextDecoder().decode((await font.arrayBuffer()).slice(0, 4))).toBe("wOF2");
+    expect((await page("/assets/logo.svg")).headers.get("content-type")).toContain("image/svg+xml");
   });
 });

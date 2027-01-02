@@ -126,3 +126,18 @@ export function Blockers(p: { title: string; items: string[] }) {
 
 export const TierBadge = (p: { tier: string | null }) =>
   p.tier ? <Badge kind={`tier-${p.tier}`}>{p.tier}</Badge> : <span class="muted">—</span>;
+
+/** Keeps the raw name, so it matches the filters and the history. */
+export const StageBadge = (p: { stage: string }) => <Badge kind={`stage stage-${p.stage}`}>{p.stage}</Badge>;
+
+/** Initials on a color that stays the same for the same name. */
+export function Avatar(p: { name: string }) {
+  const words = p.name.split(/\s+/).filter((w) => /^[\p{L}\d]/u.test(w) && w.length > 2);
+  const initials = (words.length ? words : [p.name]).slice(0, 2).map((w) => [...w][0]?.toUpperCase());
+  const hash = [...p.name].reduce((n, ch) => (n * 31 + (ch.codePointAt(0) ?? 0)) % 9973, 0);
+  return (
+    <span class={`avatar c${(hash % 5) + 1}`} aria-hidden="true">
+      {initials}
+    </span>
+  );
+}
